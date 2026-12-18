@@ -10,6 +10,7 @@ The reader below needs nothing but Python. It extracts only the files the chosen
 image's root folder, to tell a Black Ops II disc from any other image without extracting anything.
 """
 import os
+import hashlib
 import struct
 
 SECTOR = 2048
@@ -85,6 +86,22 @@ class Xiso:
 
     def root(self):
         return self.directory(self.root_sector, self.root_size)
+
+    def root_file_sha256(self, filename):
+        """Hash a root file without extracting the image."""
+        for name, is_dir, start, length in self.root():
+            if not is_dir and name.lower() == filename.lower():
+                h = hashlib.sha256()
+                self.f.seek(self.base + start * SECTOR)
+                remaining = length
+                while remaining:
+                    chunk = self.f.read(min(remaining, 1 << 22))
+                    if not chunk:
+                        raise XisoError(f"{self.path} ends early while reading {name}")
+                    h.update(chunk)
+                    remaining -= len(chunk)
+                return h.hexdigest()
+        return None
 
     def walk(self, sector=None, size=None, prefix=""):
         """Every file in the image as (relative path, first sector, size)."""

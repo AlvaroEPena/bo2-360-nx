@@ -68,9 +68,6 @@ def main(argv=None):
     game, problem = game_files.choose_game(found)
     if problem:
         return stop(problem + ".")
-    if not found.tu18:
-        return stop(f"Title Update 18 was not found, and it is required. Put the TU18 package ({game_files.TU18_NAME}) "
-                    "in the Game Files folder and run the kit again.")
     if len([g for g in found.games if g.xex_ok]) > 1:
         say(f"More than one copy of the game was found; using the {game.label()}.")
     packages = found.dlc

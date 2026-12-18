@@ -74,9 +74,6 @@ def main(argv=None):
     game, problem = game_files.choose_game(found)
     if problem:
         return stop(problem + ".")
-    if not found.tu18:
-        return stop(f"Title Update 18 was not found, and it is required. Put the TU18 package ({game_files.TU18_NAME}) "
-                    "in the Game Files folder and run this again.")
     packages = found.dlc
     if not packages or args.dlc == "no":
         if args.dlc == "no" or (args.dlc is None and ask_yes_no("Continue without DLC?")):
@@ -99,11 +96,12 @@ def main(argv=None):
     data = os.path.join(work, "data")
     log = os.path.join(work, "logs", "extract.log")
     os.makedirs(os.path.dirname(log), exist_ok=True)
+    dst = os.path.join(out, "bo2zm")
     try:
+        game_files.mark_edition(dst, game.edition)
         installed = game_files.prepare(found, game, modes, packages, data, os.path.join(work, "game-work"), log)
     except (RuntimeError, OSError) as e:
         return stop(str(e))
-    dst = os.path.join(out, "bo2zm")
     say("  putting the bo2zm folder together")
     for name in ("game", "update"):
         game_files.sync_folder(bo2zm_install.Installer.tree(os.path.join(data, name)), os.path.join(dst, name))

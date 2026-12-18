@@ -97,13 +97,19 @@ Every menu page and option: [docs/features.md](docs/features.md).
 **You need:**
 
 - Your Xbox 360 copy of Black Ops II, as an ISO or extracted.
-- **Title Update 18. Required.**
+- **Title Update 18. Required.** It must match your disc edition (English or Latin American Spanish).
 - Your DLC packs, if you have them (optional).
 - A Windows PC with **Python** to prepare your files.
 - For the Switch, a console that runs homebrew (custom firmware such as Atmosphère).
 
 Nothing in the releases comes from the game: you prepare your own game files and shaders on your PC, and they stay
 yours.
+
+The shared game files extractor recognises the supported English and Latin American Spanish
+(`mexicanspanish`) discs and their matching TU18 by executable/patch hashes. For Latin American Spanish,
+it keeps the DLC's `ms_` zones and `.mexicanspanish.sabl`/`.mexicanspanish.sabs` banks in addition to
+the English fallback and shared files. Use separate work and output folders for different disc editions.
+The runtime, decrypted-image checksum checks and DLC licence handling are unchanged.
 
 ### Option 1: prebuilt Switch program (recommended)
 
