@@ -66,6 +66,20 @@ DISC_XEX_SHA256 = "f6827cbbef86b18728097114f772f48961a84e4d67f3aa754df37c0284ee7
 DISC_CAMPAIGN_XEX_SHA256 = "3b679d48bfee1d2fdd6fdb826bd30481607c45307fd74aaa949045182ab3b3f4"  # default.xex
 TU18_XEXP_SHA256 = "5d5780970f6e639b17c0570bae0e52a13bd1038e23c969428aef9d0c7d78681b"
 TU18_NAME = "tu00000002_00000000"
+# Recognise the disc and update together; the patched image checks are unchanged.
+EDITIONS = {
+    "english": {
+        "label": "English", "disc_mp": DISC_XEX_SHA256, "disc_cp": DISC_CAMPAIGN_XEX_SHA256,
+        "tu_mp": TU18_XEXP_SHA256, "tu_cp": None,
+    },
+    "mexicanspanish": {
+        "label": "Latin American Spanish (mexicanspanish)",
+        "disc_mp": "7bd174dc01cf55ac378acad44aa29a447357bd3617214155b7aa7fa64c9a912d",
+        "disc_cp": "a48bcd4f6404ebec2cfe70489e783c2ee902f8fbc1d47d5e5d796746bc12d400",
+        "tu_mp": "7f4ee5e4b5ccfe71786ddc073a0363558e89634bb26c2929335aeb7f883c9499",
+        "tu_cp": "dffd96ac69535626fa6e59e79701abc2893648762bc4de066d35addcc39d8f19",
+    },
+}
 STFS_MAGICS = (b"CON ", b"LIVE", b"PIRS")
 
 LANGUAGE = re.compile(r"^(en|bp|fj|fr|ge|it|ja|ms|po|ru|sp)_")
@@ -148,6 +162,44 @@ def sha256(path):
         while chunk := f.read(1 << 22):
             h.update(chunk)
     return h.hexdigest()
+
+
+def edition_for_hash(field, digest):
+    return next((name for name, profile in EDITIONS.items() if profile[field] == digest), None) if digest else None
+
+
+def check_edition(root, edition):
+    """Don't reuse laid-out files or shader caches from a different edition."""
+    marker = os.path.join(root, ".bo2-edition")
+    if os.path.isfile(marker):
+        with open(marker, encoding="ascii") as f:
+            existing = f.read().strip()
+        if existing != edition:
+            raise RuntimeError(f"{root} belongs to {existing}; use a separate work/output folder for {edition}")
+    # Adopt older layouts only when their executable(s) identify the same edition.
+    game = os.path.join(root, "game")
+    identified = False
+    if os.path.isdir(game):
+        names = {name.lower(): name for name in os.listdir(game)}
+        for filename, field in (("default_mp.xex", "disc_mp"), ("default.xex", "disc_cp")):
+            if filename in names:
+                if sha256(os.path.join(game, names[filename])) != EDITIONS[edition][field]:
+                    raise RuntimeError(f"{root} has a different {filename}; use a separate work/output folder")
+                identified = True
+        if names and not identified and not os.path.isfile(marker):
+            raise RuntimeError(f"{root} has an unidentified game layout; use a separate work/output folder")
+    if not identified and not os.path.isfile(marker) and os.path.isdir(root):
+        if any(name.endswith((".spvpack", ".spvidx")) for name in os.listdir(root)):
+            raise RuntimeError(f"{root} has unidentified shaders; use a separate output folder")
+
+
+def mark_edition(root, edition):
+    check_edition(root, edition)
+    os.makedirs(root, exist_ok=True)
+    marker = os.path.join(root, ".bo2-edition")
+    with open(marker + ".part", "w", encoding="ascii") as f:
+        f.write(edition + "\n")
+    os.replace(marker + ".part", marker)
 
 
 def link_or_copy(src, dst):
@@ -264,10 +316,15 @@ def wanted(rel, modes):
     return m is not None and bool(m & set(modes))
 
 
-def dlc_file_modes(name):
+def dlc_file_modes(name, language="english"):
     """The modes a file of a DLC package goes with, or an empty set for a file left out (other languages)."""
-    if install_dlc.LANG_PREFIX.match(name) or install_dlc.LANG_BANK.search(name):
-        return frozenset()
+    name = name.lower()
+    if install_dlc.LANG_PREFIX.match(name):
+        if language != "mexicanspanish" or not name.startswith("ms_"):
+            return frozenset()
+    if install_dlc.LANG_BANK.search(name):
+        if language != "mexicanspanish" or not name.endswith((".mexicanspanish.sabl", ".mexicanspanish.sabs")):
+            return frozenset()
     if re.search(r"(^|_)(zm|zmb)[_.]", name.lower()):
         return frozenset({"zm"})
     if install_dlc.multiplayer_only(name.lower()):
@@ -280,11 +337,13 @@ def dlc_file_modes(name):
 class Game:
     """The game itself: an extracted folder or a disc image."""
 
-    def __init__(self, kind, path, xex_ok=True):
-        self.kind, self.path, self.xex_ok = kind, path, xex_ok
+    def __init__(self, kind, path, edition=None):
+        self.kind, self.path, self.edition = kind, path, edition
+        self.xex_ok = edition in EDITIONS
 
     def label(self):
-        return ("disc image " if self.kind == "iso" else "extracted game folder ") + self.path
+        label = ("disc image " if self.kind == "iso" else "extracted game folder ") + self.path
+        return label + (f" ({EDITIONS[self.edition]['label']})" if self.xex_ok else "")
 
 
 class Package:
@@ -298,7 +357,11 @@ class Package:
         names = [e["name"] for e in self.files]
         self.has_id = any(n.endswith(".id") for n in names)
         # The modes the pack has maps for: its files named after a mode (the .id file and the like go with any).
-        self.modes = frozenset(m for n in names if dlc_file_modes(n) != ALL for m in dlc_file_modes(n))
+        self.modes = frozenset(m for language in EDITIONS for m in self.modes_for(language))
+
+    def modes_for(self, language):
+        modes = (dlc_file_modes(e["name"], language) for e in self.files)
+        return frozenset(m for entry_modes in modes if entry_modes != ALL for m in entry_modes)
 
     def kind_label(self):
         if not self.has_id:
@@ -309,18 +372,19 @@ class Package:
 class Found:
     def __init__(self):
         self.games = []
-        self.tu18 = None
+        self.tu18 = None  # selected by choose_game()
+        self.updates = {}  # edition -> matching Title Update
         self.other_updates = []
         self.dlc = []
         self.other_packages = []
         self.problems = []
 
 
-def is_tu18(stfs):
+def update_edition(stfs):
     for e in stfs.entries():
         if not e["dir"] and e["name"].lower() == "default_mp.xexp":
-            return hashlib.sha256(stfs.read(e)).hexdigest() == TU18_XEXP_SHA256
-    return False
+            return edition_for_hash("tu_mp", hashlib.sha256(stfs.read(e)).hexdigest())
+    return None
 
 
 def scan(folder, skip=(), progress=None):
@@ -339,16 +403,21 @@ def scan(folder, skip=(), progress=None):
             xex = os.path.join(dp, lower["default_mp.xex"])
             if progress:
                 progress(f"checking {xex}")
-            found.games.append(Game("folder", dp, sha256(xex) == DISC_XEX_SHA256))
+            found.games.append(Game("folder", dp, edition_for_hash("disc_mp", sha256(xex))))
         for n in sorted(fn):
             path = os.path.join(dp, n)
             if n.lower().endswith(".iso"):
                 if progress:
                     progress(f"reading {path}")
-                if "default_mp.xex" in xiso.root_names(path):
-                    found.games.append(Game("iso", path))
-                elif xiso.is_xbox_image(path):
-                    found.problems.append(f"{path} is an Xbox disc image, but not of Black Ops II")
+                try:
+                    with xiso.Xiso(path) as image:
+                        digest = image.root_file_sha256("default_mp.xex")
+                        if digest:
+                            found.games.append(Game("iso", path, edition_for_hash("disc_mp", digest)))
+                        else:
+                            found.problems.append(f"{path} is an Xbox disc image, but not of Black Ops II")
+                except (xiso.XisoError, OSError) as e:
+                    found.problems.append(str(e))
                 continue
             try:
                 with open(path, "rb") as f:
@@ -367,8 +436,9 @@ def scan(folder, skip=(), progress=None):
                 if stfs.content_type == CONTENT_TITLE_UPDATE:
                     if progress:
                         progress(f"checking title update {path}")
-                    if is_tu18(stfs):
-                        found.tu18 = found.tu18 or path
+                    edition = update_edition(stfs)
+                    if edition:
+                        found.updates.setdefault(edition, path)
                     else:
                         found.other_updates.append(path)
                 elif stfs.content_type == CONTENT_DLC:
@@ -391,7 +461,11 @@ def describe(found):
             say(f"  Game:          {g.label()}{note}")
     else:
         say("  Game:          not found")
-    say(f"  Title Update:  {'Title Update 18, ' + found.tu18 if found.tu18 else 'Title Update 18 NOT found'}")
+    if found.updates:
+        for edition, path in found.updates.items():
+            say(f"  Title Update:  Title Update 18 ({EDITIONS[edition]['label']}), {path}")
+    else:
+        say("  Title Update:  Title Update 18 NOT found")
     for p in found.other_updates:
         say(f"                 another title update, not TU18 (ignored): {p}")
     if found.dlc:
@@ -405,6 +479,7 @@ def describe(found):
 
 def choose_game(found):
     """The one game copy to use. Returns a Game or a reason it cannot go on."""
+    found.tu18 = None
     usable = [g for g in found.games if g.xex_ok]
     if not usable:
         if found.games:
@@ -413,8 +488,14 @@ def choose_game(found):
         return None, ("the game was not found. Put your Xbox 360 copy of Black Ops II in the Game Files folder: an "
                       ".iso disc image, or the folder extracted from one (the folder with default_mp.xex)")
     # An extracted folder is preferred: nothing needs extracting.
-    usable.sort(key=lambda g: g.kind != "folder")
-    return usable[0], None
+    compatible = [g for g in usable if g.edition in found.updates]
+    if not compatible:
+        editions = ", ".join(sorted({EDITIONS[g.edition]["label"] for g in usable}))
+        return None, f"no matching Title Update 18 was found for the game edition(s): {editions}"
+    compatible.sort(key=lambda g: g.kind != "folder")
+    game = compatible[0]
+    found.tu18 = found.updates[game.edition]
+    return game, None
 
 
 # --- Laying out the files --------------------------------------------------------------------------------------------
@@ -444,14 +525,14 @@ def estimate(game, modes, found):
         except xiso.XisoError:
             total = os.path.getsize(game.path)
     for p in found.dlc:
-        total += sum(e["size"] for e in p.files if dlc_file_modes(e["name"]) & set(modes))
+        total += sum(e["size"] for e in p.files if dlc_file_modes(e["name"], game.edition) & set(modes))
     return total + 100_000_000
 
 
 def extract_image(game, modes, work, log, say_progress):
-    """Extracts the chosen modes' files from the disc image into work/disc (xiso.py's reader; $SystemUpdate is never
+    """Extracts the chosen modes' files from the disc image into an edition-specific work folder (xiso.py's reader; $SystemUpdate is never
     extracted) and returns that folder."""
-    out = os.path.join(work, "disc")
+    out = os.path.join(work, "disc-" + game.edition)
     marker = out + ".complete"  # next to the folder, so it never counts as a game file
     # The built-in reader extracts only the chosen modes' files, so the marker says which.
     done_for = open(marker).read() if os.path.isfile(marker) else None
@@ -496,17 +577,17 @@ def extract_package(path, out, keep=lambda name: True):
     return names
 
 
-def install_packages(packages, modes, content):
+def install_packages(packages, modes, content, language="english"):
     """The DLC, as tools/install_dlc.py lays it out, keeping only the chosen modes' files. Returns the packs
     installed."""
     root = os.path.join(content, "0000000000000000", f"{TITLE_ID:08X}")
     installed = []
     wanted_dirs = set()
     for p in packages:
-        if p.has_id and not (p.modes & set(modes)):
+        if p.has_id and not (p.modes_for(language) & set(modes)):
             say(f"  {p.display_name}: nothing for the chosen modes, skipped")
             continue
-        keep = lambda name: bool(dlc_file_modes(name) & set(modes))  # noqa: E731
+        keep = lambda name: bool(dlc_file_modes(name, language) & set(modes))  # noqa: E731
         size = sum(e["size"] for e in p.files if keep(e["name"]))
         say(f"  {p.display_name}: {gb(size)}")
         dst = os.path.join(root, f"{CONTENT_DLC:08X}", p.file_name)
@@ -541,16 +622,32 @@ def prepare(found, game, modes, packages, data, work, log):
     """Writes the chosen modes' files into data/game, data/update and data/content (see the top of this file). work
     holds the extracted disc image and the title update while they are needed."""
     modes = set(modes)
+    if not game.xex_ok or found.updates.get(game.edition) != found.tu18 or not found.tu18:
+        raise RuntimeError("select a game and its matching Title Update 18 before preparing files")
+    profile = EDITIONS[game.edition]
+    check_edition(data, game.edition)
     os.makedirs(work, exist_ok=True)
 
     say("  Game files")
     disc = game.path if game.kind == "folder" else extract_image(game, modes, work, log, say)
     files = game_files(disc, modes)
-    if "cp" in modes and not any(os.path.basename(r).lower() == "default.xex" for r in files):
-        raise RuntimeError("the game copy has no default.xex, the campaign's program: is it complete?")
-    update = os.path.join(work, "title_update")
+    def verify(root, filename, expected):
+        names = {name.lower(): name for name in os.listdir(root)}
+        path = os.path.join(root, names.get(filename, filename))
+        if not os.path.isfile(path) or (expected and sha256(path) != expected):
+            raise RuntimeError(f"{filename} is missing or does not match {profile['label']}")
+
+    if modes & {"zm", "mp"}:
+        verify(disc, "default_mp.xex", profile["disc_mp"])
+    if "cp" in modes:
+        verify(disc, "default.xex", profile["disc_cp"])
+    update = os.path.join(work, "title_update-" + game.edition)
     say("  Title Update 18")
     extract_package(found.tu18, update)
+    verify(update, "default_mp.xexp", profile["tu_mp"])
+    if "cp" in modes:
+        verify(update, "default.xexp", profile["tu_cp"])
+    mark_edition(data, game.edition)
     patches = {}
     for name in os.listdir(update):
         if wanted(name, modes):
@@ -562,18 +659,19 @@ def prepare(found, game, modes, packages, data, work, log):
                           progress=lambda i, n: say(f"    {i} of {n}") if i % 100 == 0 else None)
     say(f"    {w} written, {k} already in place, {r} removed")
     sync_folder(patches, os.path.join(data, "update"))
-    xexp = os.path.join(data, "update", "default_mp.xexp")
-    if modes & {"zm", "mp"} and (not os.path.isfile(xexp) or sha256(xexp) != TU18_XEXP_SHA256):
-        raise RuntimeError("the title update's default_mp.xexp is not TU18's")
+    if modes & {"zm", "mp"}:
+        verify(os.path.join(data, "update"), "default_mp.xexp", profile["tu_mp"])
+    if "cp" in modes:
+        verify(os.path.join(data, "update"), "default.xexp", profile["tu_cp"])
 
     say("  DLC")
-    installed = install_packages(packages, modes, os.path.join(data, "content"))
+    installed = install_packages(packages, modes, os.path.join(data, "content"), game.edition)
     if not installed:
         say("    none")
     if game.kind == "iso":
-        shutil.rmtree(os.path.join(work, "disc"), ignore_errors=True)  # hard links or copies are in data/game now
-        if os.path.isfile(os.path.join(work, "disc.complete")):
-            os.remove(os.path.join(work, "disc.complete"))
+        shutil.rmtree(disc, ignore_errors=True)  # hard links or copies are in data/game now
+        if os.path.isfile(disc + ".complete"):
+            os.remove(disc + ".complete")
     shutil.rmtree(update, ignore_errors=True)
     return installed
 

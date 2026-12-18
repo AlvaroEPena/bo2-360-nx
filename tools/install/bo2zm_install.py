@@ -546,7 +546,8 @@ class Installer:
                     return [f"{folder} is not a folder"]
                 part = game_files.scan(folder, skip=[self.out, self.work])
                 found.games += part.games
-                found.tu18 = found.tu18 or part.tu18
+                for edition, path in part.updates.items():
+                    found.updates.setdefault(edition, path)
                 found.other_updates += part.other_updates
                 names = {p.file_name.upper() for p in found.dlc}
                 found.dlc += [p for p in part.dlc if p.file_name.upper() not in names]
@@ -555,9 +556,6 @@ class Installer:
             self.packages = [] if self.args.no_dlc else found.dlc
         self.game, problem = game_files.choose_game(self.found)
         problems = [problem] if problem else []
-        if not self.found.tu18:
-            problems.append("Title Update 18 was not found. It is required: put the TU18 package "
-                            f"({game_files.TU18_NAME}) in the game files folder")
         if self.args.bots_pack:
             if not os.path.isfile(self.args.bots_pack):
                 problems.append(f"--bots-pack {self.args.bots_pack} was not found")
@@ -608,8 +606,11 @@ class Installer:
         say(f"  {n} files")
 
     def step_game(self, run):
-        installed = game_files.prepare(self.found, self.game, self.modes, self.packages, self.data,
-                                       os.path.join(self.work, "game-work"), run.log_path)
+        try:
+            installed = game_files.prepare(self.found, self.game, self.modes, self.packages, self.data,
+                                           os.path.join(self.work, "game-work"), run.log_path)
+        except (RuntimeError, OSError) as e:
+            fail(str(e))
         self.state["dlc"] = [p.display_name for p in installed]
 
     def decrypt(self, run, xex, expected):
@@ -954,7 +955,7 @@ class Installer:
         """What each step's result depends on besides its inputs: a step done with other values runs again."""
         dlc = sorted(p.file_name for p in self.packages) if self.found else None
         return {"source": [self.tool_signature()],
-                "game": [sorted(self.modes), dlc],
+                "game": [sorted(self.modes), dlc, self.game.edition],
                 "decrypt": [self.main_program(), self.campaign()],
                 "shaders": [sorted({"zm", "mp"} & set(self.modes))],
                 "build-switch": [self.lto(), bool(self.args.pgo)],
@@ -978,6 +979,9 @@ class Installer:
                     changed = True
         return found
 
+    def edition_output_dirs(self):
+        return [os.path.join(self.out, target, "bo2zm") for target in self.targets]
+
     def run(self):
         steps = self.steps()
         names = [s.name for s in steps]
@@ -988,6 +992,14 @@ class Installer:
             for n in {self.args.redo} | self.dependents(self.args.redo, steps):
                 done.pop(n, None)
         self.check()
+        try:
+            roots = [self.data] + self.edition_output_dirs()
+            for root in roots:
+                game_files.check_edition(root, self.game.edition)
+            for root in roots:
+                game_files.mark_edition(root, self.game.edition)
+        except (RuntimeError, OSError) as e:
+            fail(str(e))
         options = self.options()
         for name, opts in options.items():
             if name in done and done[name].get("options") != opts:
