@@ -304,8 +304,14 @@ class Run:
                         "game is still running while any program of install_dir runs.",
                 "programs": sorted({m["program"] for m in modes}),
             },
-            "requirements": {"gpu": "Vulkan 1.3", "runtime": "Microsoft Visual C++ Redistributable (x64)"},
+            "requirements": {"gpu": "Vulkan 1.3", "runtime": "Microsoft Visual C++ Redistributable (x64)",
+                             "runtime_included": self.runtime_included()},
         }
+
+    def runtime_included(self):
+        """Whether the Visual C++ runtime DLLs lie beside the programs, so the PC needs no Redistributable."""
+        folder = os.path.join(self.out, "windows", "bo2zm")
+        return all(os.path.isfile(os.path.join(folder, name)) for name in self.install.PC_VC_RUNTIME)
 
     def write_manifest(self):
         path = os.path.join(self.out, MANIFEST_NAME)

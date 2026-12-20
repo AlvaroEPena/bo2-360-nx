@@ -74,6 +74,10 @@ DEV_VARIABLES = ("BO2_BUILD_TAG", "BO2_PGO", "BO2_PGO_DIR", "BO2_LTO", "BO2_SDK_
                  "BO2ZM_NRO_ICON", "BO2ZM_EXE_ICON", "MESA_SDK", "BO2_DEVLINK", "REXGLUE_BIN")
 
 PC_RUNTIME_FILES = ("rexruntimerd.dll", "TracyClientrd.dll", "rexgpu-xenosrd.dll")
+# Microsoft's Visual C++ runtime DLLs the programs and the three libraries above import. Copies beside the programs
+# let the game start on a PC without the Visual C++ Redistributable; the universal C runtime is part of Windows 10
+# and 11.
+PC_VC_RUNTIME = ("msvcp140.dll", "msvcp140_atomic_wait.dll", "vcruntime140.dll", "vcruntime140_1.dll")
 PC_TOML = """# {name} for Windows: settings. The names are the same as the Switch version's (see its bo2zm.toml) and as the
 # command-line options (--name=value), so a line here works as an option on the shortcut and the other way round.
 
@@ -935,6 +939,15 @@ class Installer:
                 if stem != "bo2zm_bots":
                     os.remove(os.path.join(dst, name))
 
+    def vc_runtime_folder(self):
+        """The folder of Microsoft's redistributable runtime DLLs (VC/Redist/MSVC/<version>/x64/Microsoft.VC143.CRT)
+        of the compiler libraries the build used, when it holds every DLL of PC_VC_RUNTIME; else None."""
+        msvc = (self.microsoft or {}).get("msvc") or {}
+        folder = msvc.get("redist")
+        if folder and all(os.path.isfile(os.path.join(folder, name)) for name in PC_VC_RUNTIME):
+            return folder
+        return None
+
     def step_layout_windows(self, run):
         root = os.path.join(self.out, "windows")
         dst = os.path.join(root, "bo2zm")
@@ -955,6 +968,13 @@ class Installer:
         for name in PC_RUNTIME_FILES:
             if os.path.isfile(os.path.join(libs, name)):
                 link_or_copy(os.path.join(libs, name), os.path.join(dst, name))
+        runtime = self.vc_runtime_folder()
+        if runtime:
+            for name in PC_VC_RUNTIME:
+                shutil.copy2(os.path.join(runtime, name), os.path.join(dst, name))
+            say(f"  Visual C++ runtime DLLs: copied from {runtime}")
+        else:
+            say("  Visual C++ runtime DLLs: none found to copy (the game needs the Visual C++ Redistributable)")
         self.copy_bots(dst)
         self.lay_out_game(dst)
         self.remove_unchosen(dst, (".exe", ".toml"))
@@ -1008,7 +1028,7 @@ class Installer:
                 "build-switch": [self.lto(), bool(self.args.pgo)],
                 "build-switch-campaign": [self.lto()],
                 "layout-switch": [sorted(self.modes), bool(self.bots_pack)],
-                "layout-windows": [sorted(self.modes), bool(self.bots_pack)]}
+                "layout-windows": [sorted(self.modes), bool(self.bots_pack), bool(self.vc_runtime_folder())]}
 
     def list_steps(self):
         for s in self.steps():
