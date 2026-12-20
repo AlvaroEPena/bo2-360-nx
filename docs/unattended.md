@@ -40,6 +40,7 @@ starts then share.
 | `--tools FOLDER` | Where fetched tools are kept. Default: `tools` in the kit. A second run finds them there and downloads nothing. |
 | `--skip-bootstrap` | Download nothing. Use the tools that are installed or already in the tools folder. |
 | `--result FILE` | Also write the result here. A failed run writes its error here too. A wrong command line (exit code 2) ends before the file is written. |
+| `--progress-file FILE` | Also write the newest progress here as JSON. See "What it prints". |
 | `--accept-msvc-license` | You accept [Microsoft's licence for Visual Studio Build Tools](https://go.microsoft.com/fwlink/?LinkId=2179911). When no Visual Studio with the C++ tools and no Windows SDK is installed, Microsoft's compiler libraries and Windows SDK are fetched from Microsoft. Without this option such a PC ends with exit code 20, and the message gives the licence's address. |
 | `--msvc-method packages\|installer` | How Microsoft's files are fetched. `packages` (default): into the tools folder, without administrator rights. `installer`: Microsoft's Build Tools installer; Windows asks once for an administrator's consent. |
 | `--portable-only` | Fetch the pinned tools and Microsoft's files even when the PC has its own. An installed Visual Studio is left alone; Microsoft's files then need `--accept-msvc-license`. |
@@ -71,6 +72,44 @@ One line for each stage, then the build's own progress, then one result line:
 
 A failed run ends with `>> result: error <code> <name>: <message>`. The game files are checked first, so a wrong
 dump fails before anything is downloaded.
+
+### Progress
+
+Between those lines the run prints one more kind of line for a launcher's progress bar:
+
+```
+>> progress 14 build -
+>> progress 16 build codegen
+>> progress 26 build shaders
+>> progress 45 build shaders
+>> progress 59 build build-windows
+>> progress 100 manifest -
+```
+
+The form is `>> progress <percent> <stage> <step>`, which the pattern `^>> progress (\d+) (\S+) (\S+)$` reads.
+
+- `<percent>` is a whole number from 0 to 100 for the whole run. It never goes back, and 100 comes only with a
+  finished game, on the line before `>> result: ok`.
+- `<stage>` is the name from the newest `>> stage` line.
+- `<step>` is the build step inside stage `build`: `source`, `game`, `decrypt`, `codegen`, `codegen-campaign`,
+  `shaders`, `shaders-campaign`, `icons`, `build-windows`, `build-windows-campaign`, `layout-windows`. Other stages
+  have `-`.
+- A line comes each time the percentage, the stage or the step changes: about 50 lines for Zombies alone and 60
+  for all three modes.
+
+The percentage is an estimate. Each stage has a fixed share (the tools 10 points, the build 85), each build step
+counts with the time it took on the PC measured, and inside a step the build's own counters move it: the megabytes
+downloaded, the shaders compiled, Ninja's `[n/total]`. A step that was finished by an earlier run passes at once. On
+a slower PC the bar moves at another speed and keeps its order.
+
+`--progress-file FILE` writes the same to a file, replaced as a whole each time, for a launcher that polls:
+
+```json
+{"schema_version": 1, "state": "running", "percent": 45, "stage": "build", "step": "shaders"}
+```
+
+`state` is `running`, then `ok` or `error` when the run ends. The lines that start with `>> stage` and `>> result`
+and the build's own lines are the same as before.
 
 ## Exit codes
 

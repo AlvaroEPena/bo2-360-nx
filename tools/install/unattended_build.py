@@ -19,6 +19,7 @@ them. docs/unattended.md has the whole description.
   --tools FOLDER        where fetched tools are kept (default: tools in the kit)
   --skip-bootstrap      download nothing: use the tools that are installed or already in the tools folder
   --result FILE         also write the result here, for a failed run too
+  --progress-file FILE  also write the newest progress here as JSON (percent, stage, step, state)
   --accept-msvc-license you accept Microsoft's licence for Visual Studio Build Tools
                         (https://go.microsoft.com/fwlink/?LinkId=2179911): when no Visual Studio with the C++ tools
                         and no Windows SDK is installed, Microsoft's compiler libraries and Windows SDK are fetched
@@ -46,7 +47,8 @@ Exit codes:
   40  there is not enough free disk space
 
 Each stage prints one line that starts with ">> stage"; the last line starts with ">> result". Everything between is
-the build's own progress.
+the build's own progress, with one line ">> progress <percent> <stage> <step>" each time the percentage of the whole
+run, the stage or the build step changes.
 
 This file starts on Python 3.6 and later: with a Python older than 3.11 it fetches Python's embeddable package into
 the tools folder and runs itself again with it.
@@ -90,9 +92,139 @@ STAGES = ("game-files", "tools", "check", "disk-space", "build", "manifest")
 # Firewall has nothing to ask about. A launcher leaves this argument out to turn System Link and internet play on.
 SOLO_ARG = "--net_lan=false"
 
+# Progress: where each stage begins on the scale from 0 to 100, and the seconds each build step took on the PC
+# measured on 2026-12-20 (docs/unattended.md). A step that is not listed counts as one second.
+STAGE_START = {"game-files": 0, "tools": 2, "check": 12, "disk-space": 13, "build": 14, "manifest": 99}
+STEP_SECONDS = {"source": 5, "game": 4, "codegen": 42, "codegen-campaign": 20, "shaders": 444,
+                "shaders-campaign": 756, "build-windows": 159, "build-windows-campaign": 143}
+SHADERS_ZOMBIES_SECONDS = 133  # the shaders step with Zombies alone
+SHADERS_COMPILE_SHARE = 0.8    # the counted part of a shaders step; the zones are read and translated before it
+DOWNLOAD_MB = 1510             # every pinned tool and Microsoft's files
+STEP_LINE = re.compile(r"^\[(\d+)/(\d+)\] ")
+PART_LINE = re.compile(r"^\s+\[?(\d+)(?:/| of )(\d+)\b")
+PERCENT_LINE = re.compile(r"^\s+(?:\S+: )?(\d+) %")
+DOWNLOAD_LINE = re.compile(r": downloading (?:\d+ cabinets )?\((\d+) MB\)$")
+
 
 def say(text=""):
     print(text, flush=True)
+
+
+class Progress:
+    """Standard output with progress lines added. Every line goes through unchanged; after a line that moves the
+    run forward comes ">> progress <percent> <stage> <step>", and the same goes to --progress-file. The percentage
+    is of the whole run and never goes back; it is an estimate from measured times."""
+
+    def __init__(self, run, stream, path):
+        self.run, self.stream, self.path = run, stream, path
+        self.pending = ""
+        self.shown = None
+        self.percent = 0
+        self.step, self.part = "-", 0.0
+        self.steps, self.index, self.done_seconds, self.total_seconds = None, None, 0.0, 0.0
+        self.got_mb, self.item_mb = 0.0, 0.0
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+    def write(self, text):
+        count = self.stream.write(text)
+        self.pending += text
+        while "\n" in self.pending:
+            line, self.pending = self.pending.split("\n", 1)
+            try:
+                self.line(line)
+            except Exception:  # noqa: BLE001 - a line this reader does not understand never stops a build
+                pass
+        return count
+
+    def seconds(self, name):
+        if name == "shaders" and "mp" not in self.run.args.modes:
+            return SHADERS_ZOMBIES_SECONDS
+        return STEP_SECONDS.get(name, 1)
+
+    def line(self, line):
+        stage = self.run.stage
+        if line.startswith(">> stage "):
+            self.step, self.part = "-", 0.0
+        elif line.startswith(">> "):
+            return
+        elif stage == "tools":
+            self.download_line(line)
+        elif stage == "build":
+            self.build_line(line)
+        self.show(stage)
+
+    def download_line(self, line):
+        started = DOWNLOAD_LINE.search(line)
+        part = PERCENT_LINE.match(line)
+        if started:
+            self.got_mb += self.item_mb
+            self.item_mb = float(started.group(1))
+            self.part = 0.0
+        elif part:
+            self.part = int(part.group(1)) / 100
+        elif line.endswith(": unpacking"):
+            self.part = 1.0
+
+    def build_line(self, line):
+        new_step = STEP_LINE.match(line)
+        if new_step:
+            if self.steps is None:
+                self.steps = [s.name for s in self.run.inst.steps()]
+                self.total_seconds = float(sum(self.seconds(n) for n in self.steps))
+            if self.index is not None:
+                self.done_seconds += self.seconds(self.steps[self.index])
+            self.index = int(new_step.group(1)) - 1
+            self.step, self.part = self.steps[self.index], 0.0
+            if line.endswith(": done earlier"):
+                self.part = 1.0
+            return
+        if self.index is None:
+            return
+        part = PART_LINE.match(line)
+        percent = PERCENT_LINE.match(line)
+        if line.startswith("    done in "):
+            now = 1.0
+        elif part and int(part.group(2)):
+            now = int(part.group(1)) / int(part.group(2))
+            if self.step.startswith("shaders"):
+                now = 1 - SHADERS_COMPILE_SHARE + SHADERS_COMPILE_SHARE * now
+        elif percent:
+            now = int(percent.group(1)) / 100
+        else:
+            return
+        self.part = max(self.part, min(now, 1.0))
+
+    def show(self, stage, state="running"):
+        if stage not in STAGE_START:
+            return
+        begin = STAGE_START[stage]
+        end = min([v for v in STAGE_START.values() if v > begin] or [100])
+        share = 0.0
+        if stage == "tools":
+            share = min((self.got_mb + self.item_mb * self.part) / DOWNLOAD_MB, 1.0)
+        elif stage == "build" and self.index is not None and self.total_seconds:
+            share = (self.done_seconds + self.seconds(self.step) * self.part) / self.total_seconds
+        self.percent = max(self.percent, min(int(begin + (end - begin) * share), end))
+        if state == "ok":
+            self.percent = 100
+        now = (self.percent, stage, self.step, state)
+        if now == self.shown:
+            return
+        if now[:3] != (self.shown or ())[:3]:
+            self.stream.write(">> progress {} {} {}\n".format(self.percent, stage, self.step))
+            self.stream.flush()
+        self.shown = now
+        if self.path:
+            try:
+                write_json(os.path.abspath(self.path), {"schema_version": SCHEMA_VERSION, "state": state,
+                                                        "percent": self.percent, "stage": stage, "step": self.step})
+            except OSError:
+                pass
+
+    def finish(self, state):
+        self.show(self.run.stage, state)
 
 
 class Stop(Exception):
@@ -402,6 +534,7 @@ def parser():
     p.add_argument("--tools")
     p.add_argument("--skip-bootstrap", action="store_true")
     p.add_argument("--result")
+    p.add_argument("--progress-file")
     p.add_argument("--accept-msvc-license", action="store_true")
     p.add_argument("--msvc-method", choices=bootstrap_tools.METHODS, default="packages")
     p.add_argument("--portable-only", action="store_true")
@@ -450,6 +583,7 @@ def main(argv=None):
     close_input()
     run = Run(args)
     code, message, manifest = OK, "", None
+    progress = sys.stdout = Progress(run, sys.stdout, args.progress_file)
     try:
         if sys.version_info < bootstrap_tools.PYTHON_MIN:
             return newer_python(run, argv)  # that run writes the result
@@ -462,6 +596,7 @@ def main(argv=None):
         import traceback
         traceback.print_exc()
         code, message = UNEXPECTED, "{}: {}".format(type(e).__name__, e)
+    progress.finish("ok" if code == OK else "error")
     if code == OK:
         result = manifest
         say(">> result: ok {}".format(os.path.join(run.out, MANIFEST_NAME)))
