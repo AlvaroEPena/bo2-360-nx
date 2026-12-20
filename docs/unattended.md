@@ -110,10 +110,11 @@ clang compiles the game against Microsoft's C and C++ headers and links Microsof
    - the newest toolset's packages `Microsoft.VC.<version>.Tools.HostX64.TargetX64.base`, its English
      `…Tools.HostX64.TargetX64.Res.base`, `…CRT.Headers.base`, `…CRT.x64.Desktop.base`, `…CRT.x64.Store.base` and
      `…CRT.Redist.X64.base` (today `<version>` is `14.44.17.14`; 84 MB together);
-   - from the package `Win11SDK_10.0.26100`, seven installer files with the cabinets they name: `Universal CRT
+   - from the package `Win11SDK_10.0.26100`, nine installer files with the cabinets they name: `Universal CRT
      Headers Libraries and Sources`, `Windows SDK for Windows Store Apps Headers`, `Windows SDK for Windows Store
-     Apps Libs`, `Windows SDK Desktop Headers x86`, `Windows SDK Desktop Headers x64`, `Windows SDK Desktop Libs x64`
-     and `Windows SDK OnecoreUap Headers x64`.
+     Apps Headers OnecoreUap`, `Windows SDK for Windows Store Apps Libs`, `Windows SDK Desktop Headers x86`,
+     `Windows SDK Desktop Headers x64`, `Windows SDK Desktop Libs x64`, `Windows SDK OnecoreUap Headers x86` and
+     `Windows SDK OnecoreUap Headers x64`.
 
    Each file is checked against the SHA-256 in Microsoft's package list. The compiler packages are zip files; the
    SDK's installer files are unpacked with `msiexec /a`, which copies files into a folder and installs nothing. No

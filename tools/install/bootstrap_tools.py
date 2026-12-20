@@ -782,10 +782,12 @@ SDK_PACKAGE = "Win11SDK_10.0.26100"
 # The headers and x64 libraries of the Windows SDK, and the universal C runtime. The build links no ATL or MFC.
 SDK_MSIS = ("Universal CRT Headers Libraries and Sources-x86_en-us.msi",
             "Windows SDK for Windows Store Apps Headers-x86_en-us.msi",
+            "Windows SDK for Windows Store Apps Headers OnecoreUap-x86_en-us.msi",
             "Windows SDK for Windows Store Apps Libs-x86_en-us.msi",
             "Windows SDK Desktop Headers x86-x86_en-us.msi",
             "Windows SDK Desktop Headers x64-x86_en-us.msi",
             "Windows SDK Desktop Libs x64-x86_en-us.msi",
+            "Windows SDK OnecoreUap Headers x86-x86_en-us.msi",
             "Windows SDK OnecoreUap Headers x64-x86_en-us.msi")
 SDK_CAB = re.compile(rb"[0-9a-fA-F]{32}\.cab")
 # What method "installer" asks Microsoft's installer for.
