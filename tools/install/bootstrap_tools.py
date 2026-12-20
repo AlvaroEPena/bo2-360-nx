@@ -772,9 +772,11 @@ MSVC_LICENSE_URL = "https://go.microsoft.com/fwlink/?LinkId=2179911"
 MICROSOFT_HOSTS = ("microsoft.com", "aka.ms", "visualstudio.com")
 # The packages of the newest toolset "Microsoft.VC.<version>.": Microsoft's compiler and linker for x64 (they sit
 # beside the libraries in an installed copy, and clang reads the compiler's version there), their English messages,
-# the C++ headers, the x64 libraries, and the runtime DLLs the kit's own tools need to start.
+# the C++ headers, the x64 libraries, and the runtime DLLs the kit's own tools need to start. The libraries come in
+# two packages: CRT.x64.Desktop has the static runtime, CRT.x64.Store has the import libraries of the DLL runtime
+# (msvcrt.lib, msvcprt.lib, vcruntime.lib), which the game links.
 MSVC_PACKAGES = ("Tools.HostX64.TargetX64.base", "Tools.HostX64.TargetX64.Res.base", "CRT.Headers.base",
-                 "CRT.x64.Desktop.base", "CRT.Redist.X64.base")
+                 "CRT.x64.Desktop.base", "CRT.x64.Store.base", "CRT.Redist.X64.base")
 MSVC_TOOLSET = re.compile(r"^Microsoft\.VC\.(\d+(?:\.\d+)+)\.Tools\.HostX64\.TargetX64\.base$", re.I)
 SDK_PACKAGE = "Win11SDK_10.0.26100"
 # The headers and x64 libraries of the Windows SDK, and the universal C runtime. The build links no ATL or MFC.

@@ -108,7 +108,7 @@ clang compiles the game against Microsoft's C and C++ headers and links Microsof
    `<tools>\msvc`. It reads Microsoft's channel list (`https://aka.ms/vs/17/release/channel`), follows it to the
    package list of Visual Studio 2022, and downloads from Microsoft's servers:
    - the newest toolset's packages `Microsoft.VC.<version>.Tools.HostX64.TargetX64.base`, its English
-     `…Tools.HostX64.TargetX64.Res.base`, `…CRT.Headers.base`, `…CRT.x64.Desktop.base` and
+     `…Tools.HostX64.TargetX64.Res.base`, `…CRT.Headers.base`, `…CRT.x64.Desktop.base`, `…CRT.x64.Store.base` and
      `…CRT.Redist.X64.base` (today `<version>` is `14.44.17.14`; 84 MB together);
    - from the package `Win11SDK_10.0.26100`, seven installer files with the cabinets they name: `Universal CRT
      Headers Libraries and Sources`, `Windows SDK for Windows Store Apps Headers`, `Windows SDK for Windows Store
