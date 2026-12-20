@@ -207,11 +207,11 @@ recompiled games too: a launcher needs only this file to list, start and back up
  "install_dir": "windows/bo2zm",
  "modes": [
   {"id": "zm", "name": "Zombies", "program": "windows/bo2zm/bo2zm.exe", "working_dir": "windows/bo2zm",
-   "args": ["--fullscreen=true", "--bo2zm_test_mode=zm"]},
+   "args": ["--fullscreen=true", "--net_lan=false", "--bo2zm_test_mode=zm"]},
   {"id": "mp", "name": "Multiplayer", "program": "windows/bo2zm/bo2zm.exe", "working_dir": "windows/bo2zm",
-   "args": ["--fullscreen=true", "--bo2zm_test_mode=mp"]},
+   "args": ["--fullscreen=true", "--net_lan=false", "--bo2zm_test_mode=mp"]},
   {"id": "cp", "name": "Campaign", "program": "windows/bo2zm/bo2cp.exe", "working_dir": "windows/bo2zm",
-   "args": ["--fullscreen=true"]}
+   "args": ["--fullscreen=true", "--net_lan=false"]}
  ],
  "default_mode": "zm",
  "dlc": ["…"],
@@ -221,6 +221,7 @@ recompiled games too: a launcher needs only this file to list, start and back up
                                 "title-update-18/default_mp.xexp": "…",
                                 "decrypted/default_mp.image.bin": "…", "decrypted/default.image.bin": "…"}},
  "process": {"relaunches": true, "note": "…", "programs": ["windows/bo2zm/bo2cp.exe", "windows/bo2zm/bo2zm.exe"]},
+ "network": {"enabled": false, "solo_arg": "--net_lan=false", "note": "…"},
  "requirements": {"gpu": "Vulkan 1.3", "runtime": "Microsoft Visual C++ Redistributable (x64)",
                   "runtime_included": true}
 }
@@ -240,6 +241,7 @@ recompiled games too: a launcher needs only this file to list, start and back up
 | `saves.path` | The folder with the player's saves and settings. `saves.exclude` lists what inside it the build or the game can make again (the DLC, caches, logs). |
 | `inputs.accepted_sha256` | The checksums of the only game files this port is built from. A launcher can check a dump against the first three before it starts a build. |
 | `process` | `relaunches` is true: choosing another mode in the game's menus ends the process and starts the game again as a new one, with the same command line. `programs` are the programs to watch: the game is running while any of them runs. |
+| `network` | `enabled` is false: every mode's `args` hold `solo_arg`, so the game starts without network play and Windows Firewall asks nothing. A launcher starts a mode without `solo_arg` for System Link and internet play. See "Network play and Windows Firewall". |
 | `requirements` | What the PC needs to play. `runtime_included` is true when the Visual C++ runtime DLLs lie beside the programs: the PC then needs no Redistributable. |
 
 Notes on the arguments:
@@ -275,14 +277,45 @@ C++ Redistributable.
 - The kit's own tools in `runtime/host` (`xexdump.exe`, `rexglue.exe`, `rexruntime.dll`, the shader tools) are
   prebuilt with the DLL runtime. The unattended run puts the fetched runtime DLLs on `PATH` for them.
 
+## Network play and Windows Firewall
+
+Windows Firewall asks about a program the first time it binds a port on every network interface. The game does
+that about two seconds after it starts: Black Ops II opens its two System Link sockets at boot, in every mode, and
+`XSocket::Bind` in `sdk/src/system/xsocket.cpp` binds them as UDP ports 31000 and 31001 on `0.0.0.0` (the title's
+ports 1000 and 1001, moved by `net_system_port_offset`). Windows then shows its "Windows Security" window, once for
+each program's path, and allowing access needs a mouse and an administrator. The game opens no listening TCP socket.
+
+The setting `net_lan` (default `true`) decides where those sockets are bound. With `--net_lan=false`:
+
+- the title's sockets and the port for cheat and menu sync (31002) are bound on `127.0.0.1`, which Windows Firewall
+  asks nothing about;
+- the console reports no network, the state the game already knows from a Switch in flight mode. System Link and
+  internet play are off: `online::Start` ends with "This console is not connected to a network" before it sends
+  anything;
+- solo play and split screen work as before. The game's own client and server talk inside the process.
+
+Every mode in `recomp.json` has `--net_lan=false` in its `args`, so a start from the manifest shows no firewall
+window. A launcher that offers network play starts the mode without that argument (`network.solo_arg` names it);
+Windows Firewall then asks once for each program. `Play bo2-360-nx.cmd` and the shortcut in the output folder start
+the game with network play on, as before. `net_lan = false` in `bo2zm.toml` or `bo2cp.toml` does the same as the
+argument.
+
+Checked on 2026-12-20 with a Zombies build in a new folder, which Windows had never seen: started with the
+manifest's arguments, the program held `127.0.0.1:31000` and `127.0.0.1:31001`, ran for 60 seconds on its menu with
+the same warnings as the build before the change and no error, and Windows showed no window and logged no firewall
+rule. The same program started again without `--net_lan=false` held `0.0.0.0:31000` and `0.0.0.0:31001`, and within
+a second Windows showed its window and logged two blocking "Query User" rules for the program's path (event 2097 in
+the log `Microsoft-Windows-Windows Firewall With Advanced Security/Firewall`). Untested: Campaign (`bo2cp.exe`, which
+uses the same socket code), a match played with `--net_lan=false`, and System Link or internet play after allowing
+access.
+
 ## What remains manual
 
 - Dumping the game. The kit needs the player's own Xbox 360 copy and Title Update 18.
 - Accepting Microsoft's licence: the launcher passes `--accept-msvc-license` after the player agreed.
 - One administrator consent, only with `--msvc-method installer`.
-- The Windows Firewall question. Each program (`bo2zm.exe`, `bo2cp.exe`) opens network sockets when it starts, and
-  Windows shows its "Windows Security" window about two seconds later, once for each program's path. The game runs
-  on while the window waits. Allowing access needs an administrator; Cancel keeps the game working for one PC.
+- The Windows Firewall question, only for network play. The manifest's arguments start the game without it; see
+  "Network play and Windows Firewall".
 - Making a kit from this branch: `make_kit.py` still needs a runtime package and an exported source tree with the
   SDK's third-party sources. `--windows-only` makes a kit without the Switch driver.
 

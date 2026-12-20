@@ -86,6 +86,9 @@ GAME_NAME = "Call of Duty: Black Ops II"
 WORK_BYTES = 8 * 1000 ** 3
 OUT_BYTES = 3 * 1000 ** 3
 STAGES = ("game-files", "tools", "check", "disk-space", "build", "manifest")
+# Starts the game with its sockets on the loopback address (net_lan in sdk/src/system/xsocket.cpp), so Windows
+# Firewall has nothing to ask about. A launcher leaves this argument out to turn System Link and internet play on.
+SOLO_ARG = "--net_lan=false"
 
 
 def say(text=""):
@@ -247,12 +250,13 @@ class Run:
     def programs(self):
         """One entry for each built mode. Zombies and Multiplayer are one program, which starts in the mode named by
         bo2zm_test_mode for this run only and leaves the player's saved choice alone; Campaign is its own program.
-        Each option is given once: the game drops every option when one is repeated."""
+        Every mode starts without network play (SOLO_ARG). Each option is given once: the game drops every option
+        when one is repeated."""
         folder = "windows/bo2zm"
         modes = []
         for mode in self.args.modes:
             exe = "bo2cp.exe" if mode == "cp" else "bo2zm.exe"
-            args = ["--fullscreen=true"] + ([] if mode == "cp" else ["--bo2zm_test_mode=" + mode])
+            args = ["--fullscreen=true", SOLO_ARG] + ([] if mode == "cp" else ["--bo2zm_test_mode=" + mode])
             modes.append({"id": mode, "name": self.install.game_files.MODES[mode], "program": folder + "/" + exe,
                           "working_dir": folder, "args": args})
         return modes
@@ -305,6 +309,13 @@ class Run:
                         "new one (bo2zm.exe or bo2cp.exe in the install folder, with the same command line). The "
                         "game is still running while any program of install_dir runs.",
                 "programs": sorted({m["program"] for m in modes}),
+            },
+            "network": {
+                "enabled": False,
+                "solo_arg": SOLO_ARG,
+                "note": "With solo_arg the game opens no port on the network, so Windows Firewall asks nothing. "
+                        "Start a mode without solo_arg for System Link and internet play: Windows Firewall then "
+                        "asks once for each program, and allowing access needs a mouse and an administrator.",
             },
             "requirements": {"gpu": "Vulkan 1.3", "runtime": "Microsoft Visual C++ Redistributable (x64)",
                              "runtime_included": self.runtime_included()},
