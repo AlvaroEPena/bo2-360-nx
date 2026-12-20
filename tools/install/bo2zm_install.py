@@ -50,6 +50,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import bootstrap_tools  # noqa: E402
 import game_files  # noqa: E402
 
 NAME = "bo2-360-nx"
@@ -130,11 +131,17 @@ def say(text=""):
 
 
 class BuildError(Exception):
-    pass
+    """kind says what went wrong, for a program that started the build: "build" (a step failed), "tools" (a tool is
+    missing), "game-files" (the game was not found), "title-update" (Title Update 18 was not found) or "checksum"
+    (the files are not the ones this port is built from)."""
+
+    def __init__(self, text, kind="build"):
+        super().__init__(text)
+        self.kind = kind
 
 
-def fail(text):
-    raise BuildError(text)
+def fail(text, kind="build"):
+    raise BuildError(text, kind)
 
 
 def seconds_text(s):
@@ -381,6 +388,9 @@ class Installer:
         self.modes = parse_list(args.modes, tuple(game_files.MODES), {"all": list(game_files.MODES)})
         self.bash = None
         self.tools = {}
+        self.microsoft = None
+        self.current_step = None
+        self.input_problem = None
         self.found = None
         self.game = None
         self.packages = []
@@ -446,6 +456,8 @@ class Installer:
                   "BO2_SPECS_DIR": self.specs_dir(), "JOBS": str(self.jobs()), "BO2_DEVLINK": "0"})
         if os.path.isdir(os.path.join(self.runtime, "switch", "portlibs")):
             e["MESA_SDK"] = os.path.join(self.runtime, "switch", "portlibs").replace("\\", "/")
+        if self.microsoft:  # a portable copy of Microsoft's libraries is named to clang with INCLUDE and LIB
+            e.update(bootstrap_tools.microsoft_environment(self.microsoft, e))
         e.update({k: str(v) for k, v in extra.items()})
         return e
 
@@ -480,9 +492,13 @@ class Installer:
         """What tools/toolchain.sh finds (the same lookup the build scripts use)."""
         script = ('ROOT="$1"; . "$ROOT/tools/toolchain.sh"; '
                   'echo "cmake=$(command -v cmake)"; echo "ninja=$NINJA_EXE"; echo "devkitpro=$DEVKITPRO"; '
-                  'echo "clang=$(command -v clang++)"')
+                  'echo "clang=$(command -v clang++)"; echo "lld=$(command -v lld-link)"; '
+                  'echo "rc=$(command -v llvm-rc || command -v rc)"; '
+                  'echo "cmake_version=$(cmake --version 2>/dev/null | head -n 1)"; '
+                  'echo "ninja_version=$("${NINJA_EXE:-ninja}" --version 2>/dev/null | head -n 1)"; '
+                  'echo "clang_version=$(clang++ --version 2>/dev/null | head -n 1)"')
         r = subprocess.run([self.bash, "-c", script, "toolchain", self.source.replace("\\", "/")],
-                           capture_output=True, text=True)
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True)
         found = {}
         for line in r.stdout.splitlines():
             k, _, v = line.partition("=")
@@ -514,8 +530,14 @@ class Installer:
                 problems.append("CMake was not found: install Kitware CMake (cmake.org)")
             elif "devkitpro" in tc["cmake"].lower():
                 problems.append("the CMake found is devkitPro's older one: install Kitware CMake (cmake.org)")
+            elif not bootstrap_tools.at_least(version(tc.get("cmake_version")), bootstrap_tools.CMAKE_MIN):
+                problems.append(f"CMake 3.25 or later is needed (found: {tc.get('cmake_version') or 'it does not run'}"
+                                "): install Kitware CMake (cmake.org)")
             if not tc.get("ninja"):
                 problems.append("Ninja was not found: install it (winget install Ninja-build.Ninja)")
+            elif not version(tc.get("ninja_version")):
+                problems.append(f"Ninja was found at {tc['ninja']} but does not run: install it again (winget "
+                                "install Ninja-build.Ninja)")
             if "switch" in self.targets:
                 dkp = tc.get("devkitpro", "")
                 if not os.path.isfile(os.path.join(dkp, "devkitA64", "bin", "aarch64-none-elf-g++.exe")):
@@ -525,11 +547,30 @@ class Installer:
                                      ("portlibs/switch/lib/libexpat.a", "switch-libexpat")):
                         if not os.path.isfile(os.path.join(dkp, lib)):
                             problems.append(f"devkitPro lacks {pkg}: install it with devkitPro's pacman")
-            if "windows" in self.targets and not tc.get("clang"):
-                problems.append("clang was not found: install LLVM 20 or later (winget install LLVM.LLVM) and Visual "
-                                "Studio's \"Desktop development with C++\" build tools")
+            if "windows" in self.targets:
+                if not tc.get("clang"):
+                    problems.append("clang was not found: install LLVM 20 or later (winget install LLVM.LLVM) and "
+                                    "Visual Studio's \"Desktop development with C++\" build tools")
+                else:
+                    if not bootstrap_tools.at_least(version(tc.get("clang_version")), bootstrap_tools.LLVM_MIN):
+                        problems.append("clang 20 or later is needed (found: "
+                                        f"{tc.get('clang_version') or 'it does not run'}): install LLVM 20 or later "
+                                        "(winget install LLVM.LLVM)")
+                    if not tc.get("lld"):
+                        problems.append("lld-link, LLVM's linker, was not found next to clang: install the complete "
+                                        "LLVM (winget install LLVM.LLVM)")
+                    if not tc.get("rc"):
+                        problems.append("no resource compiler was found (LLVM's llvm-rc or the Windows SDK's rc): "
+                                        "install the complete LLVM (winget install LLVM.LLVM)")
+        if "windows" in self.targets:
+            # clang compiles against Microsoft's headers and links Microsoft's libraries; LLVM ships neither.
+            self.microsoft = bootstrap_tools.detect_microsoft(os.environ.get("BO2_TOOLS_DIR") or None)
+            problems += self.microsoft["missing"]
+        if self.campaign() and not bootstrap_tools.capstone_importable():
+            problems.append("the Python package capstone was not found (the Campaign's code generation imports it): "
+                            "install it (python -m pip install capstone)")
         if not problems:
-            r = subprocess.run([os.path.join(host, "xexdump.exe")], capture_output=True)
+            r = subprocess.run([os.path.join(host, "xexdump.exe")], stdin=subprocess.DEVNULL, capture_output=True)
             if r.returncode in (0xC0000135, -1073741515):
                 problems.append("the kit's tools cannot start: install the Microsoft Visual C++ Redistributable (x64)")
         return problems
@@ -543,6 +584,7 @@ class Installer:
                 if os.path.isfile(folder):
                     folder = os.path.dirname(os.path.abspath(folder))
                 if not os.path.isdir(folder):
+                    self.input_problem = "game-files"
                     return [f"{folder} is not a folder"]
                 part = game_files.scan(folder, skip=[self.out, self.work])
                 found.games += part.games
@@ -555,7 +597,11 @@ class Installer:
             self.packages = [] if self.args.no_dlc else found.dlc
         self.game, problem = game_files.choose_game(self.found)
         problems = [problem] if problem else []
+        self.input_problem = None
+        if problem:
+            self.input_problem = "checksum" if self.found.games else "game-files"
         if not self.found.tu18:
+            self.input_problem = self.input_problem or "title-update"
             problems.append("Title Update 18 was not found. It is required: put the TU18 package "
                             f"({game_files.TU18_NAME}) in the game files folder")
         if self.args.bots_pack:
@@ -578,9 +624,11 @@ class Installer:
 
     def check(self):
         say("Checking the tools and your files")
-        problems = self.check_tools() + self.find_inputs()
+        tool_problems = self.check_tools()
+        problems = tool_problems + self.find_inputs()
         if problems:
-            fail("the build cannot start:\n" + "\n".join("  - " + p for p in problems))
+            fail("the build cannot start:\n" + "\n".join("  - " + p for p in problems),
+                 "tools" if tool_problems else self.input_problem or "game-files")
         need = 4e9 + game_files.estimate(self.game, self.modes, self.found) * (0 if self.same_drive() else 1)
         free = game_files.free_space(self.work)
         if free < need:
@@ -622,7 +670,7 @@ class Installer:
                 env=self.env(PATH=self.host() + os.pathsep + os.environ.get("PATH", "")))
         image = os.path.join(dump, stem + ".image.bin")
         if not os.path.isfile(image) or sha256(image) != expected:
-            fail(f"the decrypted {xex} is not TU18's (checksum differs)")
+            fail(f"the decrypted {xex} is not TU18's (checksum differs)", "checksum")
         say(f"  {xex}: TU18, checksum matches")
 
     def step_decrypt(self, run):
@@ -1003,6 +1051,7 @@ class Installer:
             for n in self.dependents(s.name, steps):
                 done.pop(n, None)
             say(f"[{i}/{len(steps)}] {s.what}")
+            self.current_step = s.name
             started = time.time()
             s.method(Runner(os.path.join(self.work, "logs", s.name + ".log")))
             done[s.name] = {"seconds": round(time.time() - started, 1), "options": options.get(s.name)}
@@ -1064,6 +1113,11 @@ with Switch and Windows players together. Allow the game through the Windows fir
 
 The folder holds your own game files: keep it for yourself.
 """
+
+
+def version(text):
+    """The version number in a tool's version line, as a tuple; () when there is none."""
+    return bootstrap_tools.version_tuple(text or "")
 
 
 def parse_list(value, allowed, aliases):
