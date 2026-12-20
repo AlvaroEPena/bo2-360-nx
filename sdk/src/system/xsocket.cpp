@@ -53,6 +53,10 @@ REXCVAR_DEFINE_INT32(net_system_port_offset, 30000, "Kernel",
                      "System link: a title's fixed port below 1024 is bound and addressed this much higher (the same "
                      "on every console), since the Switch refuses those ports. 0 = the title's own ports")
     .range(0, 64511);
+REXCVAR_DEFINE_BOOL(net_lan, true, "Kernel",
+                    "System link and internet play: bind the title's sockets on every network interface. false = "
+                    "on the loopback address, and the console reports no network: solo and split-screen play only, "
+                    "and Windows Firewall has nothing to ask about when the game starts");
 REXCVAR_DECLARE(bool, net_online_trace);
 REXCVAR_DEFINE_BOOL(net_system_link_trace, false, "Kernel",
                     "System link: log the first packets sent and received on a title's moved ports (below 1024)");
@@ -168,6 +172,7 @@ int64_t SteadyNs() {
 
 // Asks the platform; host byte order.
 bool QueryLan(uint32_t& ip, uint32_t& mask) {
+  if (!REXCVAR_GET(net_lan)) return false;  // loopback only: the console has no network
 #if REX_PLATFORM_SWITCH
   static const bool nifm = R_SUCCEEDED(nifmInitialize(NifmServiceType_User));
   if (!nifm) return false;
@@ -895,7 +900,7 @@ int64_t OpenSideSocket(uint16_t port, bool* bound) {
   sockaddr_in any{};
   any.sin_family = AF_INET;
   any.sin_port = htons(port);
-  any.sin_addr.s_addr = htonl(INADDR_ANY);
+  any.sin_addr.s_addr = htonl(REXCVAR_GET(net_lan) ? INADDR_ANY : INADDR_LOOPBACK);
 #if REX_PLATFORM_SWITCH
   any.sin_len = sizeof(any);
 #endif
@@ -1097,6 +1102,15 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
 X_STATUS XSocket::Bind(N_XSOCKADDR_IN* guest_name, int name_len) {
   N_XSOCKADDR_IN moved = *guest_name;
   moved.sin_port = system_link::HostPort(guest_name->sin_port);
+  if (!REXCVAR_GET(net_lan) && uint32_t(moved.sin_addr) == 0) {
+    // Windows Firewall asks about a program that binds a port on every interface. On the loopback address the title
+    // still gets its sockets, and offline play never sends through them.
+    moved.sin_addr = INADDR_LOOPBACK;
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true)) {
+      REXSYS_INFO("System link: net_lan is off; the title's sockets are bound on 127.0.0.1 (no LAN or internet play)");
+    }
+  }
   N_XSOCKADDR_IN* name = &moved;
   int ret = bind(native_handle_, (sockaddr*)name, name_len);
   if (ret < 0) {

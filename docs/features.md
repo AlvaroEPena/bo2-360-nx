@@ -272,6 +272,7 @@ it. The same names work as `--name=value` on the PC.
 | `bo2zm_max_log_files` | `"10"` | MAX LOG FILES |
 | `log_level` | follows DEBUG | `"info"` keeps the full log |
 | `bo2zm_switch_gpu_mhz` | not set | `460` requests the official handheld GPU profile |
+| `net_lan` | `true` | `false` binds the game's network ports on the loopback address: solo and split-screen play only, and Windows Firewall asks nothing at the first start |
 | `net_online_brokers` | four public servers | The relay servers for internet play (`host:port`, comma-separated); every player should use the same list |
 | `bo2zm_mod_hud_fit` | `true` | Fits script mod menus into each split-screen view |
 
