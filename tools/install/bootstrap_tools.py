@@ -63,7 +63,7 @@ LLVM_MIN = (20,)      # docs/building.md: "LLVM / clang 20 or later"
 #
 # probe is a file that shows the tool is unpacked. strip is the number of leading folders of the archive to drop.
 # keep, when given, limits what is unpacked to the paths that start with one of its entries. download_mb and
-# unpacked_mb are rounded sizes for the free-space check.
+# unpacked_mb are rounded sizes for the free-space check, measured on the first unattended build (2026-12-20).
 PINS = {
     "python": {
         "version": "3.14.11",
@@ -78,13 +78,13 @@ PINS = {
         "url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/"
                "Git-2.56.1.2-64-bit.tar.bz2",
         "sha256": "72af905d9b890c0d3f9d5107dad790cc9a6218d9fd66514556cb790e5ea91875",
-        "archive": "tar", "strip": 0, "probe": "bin/bash.exe", "download_mb": 208, "unpacked_mb": 1000,
+        "archive": "tar", "strip": 0, "probe": "bin/bash.exe", "download_mb": 208, "unpacked_mb": 700,
     },
     "cmake": {
         "version": "4.4.6",
         "url": "https://github.com/Kitware/CMake/releases/download/v4.4.6/cmake-4.4.6-windows-x86_64.zip",
         "sha256": "fb1f767933b9a3c4676599457844abbd8e02c2ad5d363adb60883257836d9938",
-        "archive": "zip", "strip": 1, "probe": "bin/cmake.exe", "download_mb": 55, "unpacked_mb": 170,
+        "archive": "zip", "strip": 1, "probe": "bin/cmake.exe", "download_mb": 55, "unpacked_mb": 160,
     },
     "ninja": {
         "version": "1.13.2",
@@ -100,14 +100,14 @@ PINS = {
                "clang%2Bllvm-20.1.8-x86_64-pc-windows-msvc.tar.xz",
         "sha256": "f229769f11d6a6edc8ada599c0cda964b7dee6ab1a08c6cf9dd7f513e85b107f",
         "archive": "tar", "strip": 1, "keep": ("bin/", "lib/clang/"), "probe": "bin/clang++.exe",
-        "download_mb": 940, "unpacked_mb": 4000,
+        "download_mb": 940, "unpacked_mb": 3400,
     },
     "capstone": {
         "version": "5.0.6",
         "url": "https://files.pythonhosted.org/packages/da/72/"
                "ff7894c2fb5716d9a3ce9c27ba34b29d991a11d8442d2ef0fcdc5564ba7e/capstone-5.0.6-py3-none-win_amd64.whl",
         "sha256": "761c3deae00b22ac697081cdae1383bb90659dd0d79387a09cf5bdbb22b17064",
-        "archive": "zip", "strip": 0, "probe": "capstone/__init__.py", "download_mb": 2, "unpacked_mb": 5,
+        "archive": "zip", "strip": 0, "probe": "capstone/__init__.py", "download_mb": 2, "unpacked_mb": 10,
     },
 }
 BUILD_TOOLS = ("git", "cmake", "ninja", "llvm")
@@ -794,9 +794,9 @@ SDK_CAB = re.compile(rb"[0-9a-fA-F]{32}\.cab")
 INSTALLER_COMPONENTS = ("Microsoft.VisualStudio.Workload.VCTools",
                         "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
                         "Microsoft.VisualStudio.Component.Windows11SDK.26100")
-# Rounded, for the free-space check: about 85 MB of compiler packages and up to 300 MB of SDK files to download,
-# and what they unpack to. Not measured.
-MICROSOFT_BYTES = 3 * 1000 ** 3
+# Rounded up, for the free-space check. Measured on 2026-12-20: 112 MB of compiler packages and 196 MB of SDK files
+# to download (37 of the SDK package's files), 0.95 GB unpacked; the downloads and a partial copy are there at once.
+MICROSOFT_BYTES = 2 * 1000 ** 3
 METHODS = ("packages", "installer")
 
 
