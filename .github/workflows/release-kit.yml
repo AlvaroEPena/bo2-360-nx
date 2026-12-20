@@ -1,0 +1,69 @@
+name: Release kit
+
+# Makes the Windows-only build kit when a version tag is pushed and attaches it to that tag's release.
+#
+# The kit holds this repository's source, the SDK's third-party sources and the prebuilt host tools (rexglue, xexdump,
+# the shader translator and compilers). The last two come from upstream's 1.1.0 kit, which is checked against its
+# SHA-256 first. No game data is involved: the player's own files meet the kit on the player's PC.
+#
+# A tag v1.1.0-unattended.1 gives bo2-360-nx-1.1.0-unattended.1-windows-build-kit.zip.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM_KIT_URL: https://github.com/AlvaroEPena/bo2-360-nx/releases/download/Release-1.1.0/bo2-360-nx-release-1.1.0-switch%2Bwindows-build-kit.zip
+  UPSTREAM_KIT_SHA256: 5c973a38b0921650ebfddf47fd9064f46f5aefa60d019a84371cfb0af328a26f
+  UPSTREAM_KIT_FOLDER: bo2-360-nx-release-1.1.0-switch+windows-build-kit
+
+jobs:
+  kit:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch upstream's kit and check it
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fL --retry 3 -o upstream-kit.zip "$UPSTREAM_KIT_URL"
+          echo "$UPSTREAM_KIT_SHA256 *upstream-kit.zip" | sha256sum -c -
+          python -I -m zipfile -e upstream-kit.zip upstream
+
+      - name: Add the third-party sources
+        run: |
+          # Files this repository already has are kept. make_kit.py adds the empty .git entry each folder needs.
+          cp -rn "$(cygpath -u "$RUNNER_TEMP")/upstream/$UPSTREAM_KIT_FOLDER/source/sdk/thirdparty/." sdk/thirdparty/
+
+      - name: Make the kit
+        run: |
+          name="bo2-360-nx-${GITHUB_REF_NAME#v}-windows-build-kit"
+          python -I tools/install/make_kit.py --windows-only --name "$name" \
+            --source "$GITHUB_WORKSPACE" \
+            --runtime "$RUNNER_TEMP/upstream/$UPSTREAM_KIT_FOLDER/runtime" \
+            --out "$RUNNER_TEMP/release"
+          cd "$(cygpath -u "$RUNNER_TEMP")/release"
+          sha256sum "$name.zip" | tee "$name.zip.sha256"
+          echo "KIT=$name.zip" >> "$GITHUB_ENV"
+
+      - name: Attach the kit to the release
+        working-directory: ${{ runner.temp }}/release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+              --notes "Windows-only build kit with the unattended build. See docs/unattended.md."
+          fi
+          gh release upload "$GITHUB_REF_NAME" "$KIT" "$KIT.sha256" --repo "$GITHUB_REPOSITORY" --clobber
