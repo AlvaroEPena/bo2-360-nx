@@ -100,7 +100,8 @@ The form is `>> progress <percent> <stage> <step>`, which the pattern `^>> progr
 The percentage is an estimate. Each stage has a fixed share (the tools 10 points, the build 85), each build step
 counts with the time it took on the PC measured, and inside a step the build's own counters move it: the megabytes
 downloaded, the shaders compiled, Ninja's `[n/total]`. A step that was finished by an earlier run passes at once. On
-a slower PC the bar moves at another speed and keeps its order.
+a slower PC the bar moves at another speed and keeps its order. Measured on a Zombies build of 5 min 45 s with the
+tools already fetched: 49 lines, and the percentage stayed within 6 points of the share of time that had passed.
 
 `--progress-file FILE` writes the same to a file, replaced as a whole each time, for a launcher that polls:
 
@@ -355,8 +356,25 @@ access.
 - One administrator consent, only with `--msvc-method installer`.
 - The Windows Firewall question, only for network play. The manifest's arguments start the game without it; see
   "Network play and Windows Firewall".
-- Making a kit from this branch: `make_kit.py` still needs a runtime package and an exported source tree with the
-  SDK's third-party sources. `--windows-only` makes a kit without the Switch driver.
+- Publishing a kit: pushing a version tag. See "Making the kit".
+
+## Making the kit
+
+`.github/workflows/release-kit.yml` makes the Windows-only kit when a tag `v<version>` is pushed, and attaches
+`bo2-360-nx-<version>-windows-build-kit.zip` and its SHA-256 to the tag's release. The same steps by hand:
+
+1. Download upstream's 1.1.0 kit (`bo2-360-nx-release-1.1.0-switch+windows-build-kit.zip`), check its SHA-256
+   against `UPSTREAM_KIT_SHA256` in the workflow, and unpack it.
+2. In a clean checkout, copy the folders of the kit's `source/sdk/thirdparty` into `sdk/thirdparty`, keeping the
+   files the checkout has.
+3. `python -I tools/install/make_kit.py --windows-only --name <name> --source <checkout> --runtime <unpacked
+   kit>/runtime --out <folder outside the checkout>`.
+
+The kit then holds this branch's source, the SDK's third-party sources, and upstream's prebuilt host tools
+(`runtime/host`: rexglue, xexdump, the shader translator, packer and compilers) with their licences. It is about
+100 MB as a zip and holds no game data. `--windows-only` leaves out the Switch driver; `runtime/manifest.json` is
+upstream's and still lists the driver's files. A kit made this way on 2026-12-20 built Zombies with
+`Unattended build.cmd`; Multiplayer and Campaign from that kit are untested. The workflow itself has not run yet.
 
 ## For maintainers
 
