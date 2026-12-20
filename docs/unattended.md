@@ -38,7 +38,7 @@ starts then share.
 | `--result FILE` | Also write the result here. A failed run writes its error here too. |
 | `--accept-msvc-license` | You accept [Microsoft's licence for Visual Studio Build Tools](https://go.microsoft.com/fwlink/?LinkId=2179911). When no Visual Studio with the C++ tools and no Windows SDK is installed, Microsoft's compiler libraries and Windows SDK are fetched from Microsoft. Without this option such a PC ends with exit code 20, and the message gives the licence's address. |
 | `--msvc-method packages\|installer` | How Microsoft's files are fetched. `packages` (default): into the tools folder, without administrator rights. `installer`: Microsoft's Build Tools installer; Windows asks once for an administrator's consent. |
-| `--portable-only` | Fetch the pinned tools even when the PC has its own. An installed Visual Studio is still used. |
+| `--portable-only` | Fetch the pinned tools and Microsoft's files even when the PC has its own. An installed Visual Studio is left alone; Microsoft's files then need `--accept-msvc-license`. |
 | `--allow-unverified` | Accept a tool download whose pin has no SHA-256. Every pin has one today. |
 | `--keep-downloads` | Keep the downloaded archives after unpacking. |
 | `--ignore-disk-space` | Build even when the free-space estimate says there is too little room. |

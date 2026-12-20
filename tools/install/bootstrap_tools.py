@@ -569,6 +569,8 @@ MSVC_FILES = ("include/vcruntime.h", "include/vector", "lib/x64/msvcrt.lib", "li
               "lib/x64/vcruntime.lib")
 SDK_INCLUDES = ("ucrt/stdio.h", "um/windows.h", "shared/winapifamily.h")
 SDK_LIBS = ("ucrt/x64/ucrt.lib", "um/x64/kernel32.lib")
+# Set to 1 by --portable-only: Microsoft's files come from the tools folder even when Visual Studio is installed.
+PORTABLE_ONLY_VARIABLE = "BO2_MSVC_PORTABLE_ONLY"
 
 
 def program_files():
@@ -632,15 +634,23 @@ def newest(folders):
     return sorted(folders, key=lambda f: version_tuple(os.path.basename(f)))[-1] if folders else None
 
 
+def portable_microsoft_only(environ=None):
+    """Whether only the copy in the tools folder counts (--portable-only sets BO2_MSVC_PORTABLE_ONLY=1): an installed
+    Visual Studio and Windows SDK are then left alone."""
+    environ = os.environ if environ is None else environ
+    return environ.get(PORTABLE_ONLY_VARIABLE) == "1"
+
+
 def find_msvc(tools=None, environ=None):
     """The MSVC x64 tools: ({"folder", "version", "source", "portable", "redist"}, "") or (None, why not)."""
     environ = os.environ if environ is None else environ
+    installed = not portable_microsoft_only(environ)
     # (folder with VC\Tools\MSVC, how it was found, portable): an installed copy comes first
-    roots = [(folder, how, False) for folder, how in visual_studio_folders()]
+    roots = [(folder, how, False) for folder, how in visual_studio_folders()] if installed else []
     if tools:
         roots.append((os.path.join(tools, "msvc"), "the tools folder", True))
     candidates = []
-    if environ.get("VCToolsInstallDir"):
+    if installed and environ.get("VCToolsInstallDir"):
         candidates.append((environ["VCToolsInstallDir"].rstrip("\\/"), "VCToolsInstallDir", False, None))
     for root, how, portable in roots:
         versions = [v for v in glob.glob(os.path.join(root, "VC", "Tools", "MSVC", "*")) if os.path.isdir(v)]
@@ -665,13 +675,14 @@ def find_windows_sdk(tools=None, environ=None):
     """The Windows SDK: ({"folder", "version", "source", "portable"}, "") or (None, why not)."""
     environ = os.environ if environ is None else environ
     roots = []
-    if environ.get("WindowsSdkDir"):
-        roots.append((environ["WindowsSdkDir"].rstrip("\\/"), "WindowsSdkDir", False))
-    kits = registry_values(r"SOFTWARE\Microsoft\Windows Kits\Installed Roots").get("KitsRoot10")
-    if kits:
-        roots.append((kits.rstrip("\\/"), "the registry", False))
-    for pf in program_files():
-        roots.append((os.path.join(pf, "Windows Kits", "10"), "its usual folder", False))
+    if not portable_microsoft_only(environ):
+        if environ.get("WindowsSdkDir"):
+            roots.append((environ["WindowsSdkDir"].rstrip("\\/"), "WindowsSdkDir", False))
+        kits = registry_values(r"SOFTWARE\Microsoft\Windows Kits\Installed Roots").get("KitsRoot10")
+        if kits:
+            roots.append((kits.rstrip("\\/"), "the registry", False))
+        for pf in program_files():
+            roots.append((os.path.join(pf, "Windows Kits", "10"), "its usual folder", False))
     if tools:
         roots.append((os.path.join(tools, "msvc", "Windows Kits", "10"), "the tools folder", True))
     incomplete = ""
@@ -708,10 +719,13 @@ def detect_microsoft(tools=None, environ=None):
 def microsoft_environment(status, base=None):
     """The variables clang and lld-link need for a portable copy (<tools>/msvc): the INCLUDE and LIB lists a Visual
     Studio command prompt sets. An installed copy needs none: clang finds it by itself, the same way this file does.
-    Nothing is returned when INCLUDE and LIB are already set (a Visual Studio command prompt)."""
+    Nothing is returned when INCLUDE and LIB are already set (a Visual Studio command prompt); with --portable-only
+    the portable copy's lists replace them."""
     base = os.environ if base is None else base
     msvc, sdk = status.get("msvc"), status.get("sdk")
-    if not msvc or not sdk or not (msvc["portable"] or sdk["portable"]) or (base.get("INCLUDE") and base.get("LIB")):
+    if not msvc or not sdk or not (msvc["portable"] or sdk["portable"]):
+        return {}
+    if base.get("INCLUDE") and base.get("LIB") and not portable_microsoft_only(base):
         return {}
     include = os.path.join(sdk["folder"], "Include", sdk["version"])
     lib = os.path.join(sdk["folder"], "Lib", sdk["version"])
@@ -1022,7 +1036,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--tools", required=True, help="the folder the tools go to")
     p.add_argument("--only", help="comma-separated names (default: git,cmake,ninja,llvm,capstone)")
-    p.add_argument("--portable-only", action="store_true", help="fetch the pinned copies even when this PC has a tool")
+    p.add_argument("--portable-only", action="store_true",
+                   help="fetch the pinned copies, and Microsoft's files, even when this PC has its own")
     p.add_argument("--no-download", action="store_true", help="only look for what is already there")
     p.add_argument("--allow-unverified", action="store_true", help="accept a download whose pin has no SHA-256")
     p.add_argument("--keep-downloads", action="store_true", help="keep the archives after unpacking")
@@ -1044,6 +1059,8 @@ def main(argv=None):
     if unknown:
         p.error("unknown tool: " + ", ".join(unknown))
     tools = os.path.abspath(args.tools)
+    if args.portable_only:
+        os.environ[PORTABLE_ONLY_VARIABLE] = "1"
     try:
         if "python" in need:
             folder = ensure("python", tools, not args.no_download, args.allow_unverified, args.keep_downloads)
