@@ -907,6 +907,10 @@ def fetch_msvc_packages(selection, root, downloads):
     if not glob.glob(os.path.join(partial, "VC", "Tools", "MSVC", "*", "lib", "x64", "msvcrt.lib")):
         raise BootstrapError("Microsoft's packages did not unpack to VC/Tools/MSVC/<version>/lib/x64: their layout "
                              "changed")
+    # vctip.exe is the helper Microsoft's linker starts to report telemetry. CMake's first test links with that
+    # linker, and the helper then stays for minutes and keeps the tools folder in use. The linker works without it.
+    for helper in glob.glob(os.path.join(partial, "VC", "Tools", "MSVC", "*", "bin", "Host*", "*", "vctip.exe")):
+        os.remove(helper)
     move_into_place(os.path.join(partial, "VC"), os.path.join(root, "VC"))
     shutil.rmtree(long_path(partial), ignore_errors=True)
 
