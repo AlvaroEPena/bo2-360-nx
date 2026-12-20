@@ -7,10 +7,14 @@ that says where the programs are and how to start them.
 The kit's interactive files (`Build bo2-360-nx.bat`, `Extract game files.bat`) work as before. This page describes
 the second way in.
 
-**Status: nothing on this page has run against a real build yet.** The code is checked for syntax, and its own
-functions (argument handling, archive unpacking, detection, package selection, the result file) are checked with
-made-up inputs. The downloads, the unpacking of the real archives, the build with fetched tools and the start of the
-finished game are untested.
+**Status: run on one PC on 2026-12-20.** Windows 11 Pro, Ryzen 7 9700X (8 cores, 16 threads), 64 GB of memory, an
+SSD, a GeForce RTX 5080, a disc image of the game and Title Update 18, no DLC. The command ran with
+`--accept-msvc-license --portable-only`, so every tool and Microsoft's files came from the downloads, and the
+installed Visual Studio was left alone: the build's dependency records name only headers from the tools folder. All
+three modes built from empty folders in one run with exit code 0, and each program started in a window, opened its
+Vulkan renderer and ran for 60 seconds with no error in its log. The numbers on this page come from that PC.
+Untested: a PC with no Visual Studio at all, a controller, full screen, saves, DLC, `--msvc-method installer`, the
+download of Python by `Unattended build.cmd` (the PC had Python 3.12), and a slow connection.
 
 ## The command
 
@@ -35,7 +39,7 @@ starts then share.
 | `--modes M` | `zm` (Zombies), `mp` (Multiplayer), `cp` (Campaign), comma-separated. Default: `zm,mp,cp`, the whole game. |
 | `--tools FOLDER` | Where fetched tools are kept. Default: `tools` in the kit. A second run finds them there and downloads nothing. |
 | `--skip-bootstrap` | Download nothing. Use the tools that are installed or already in the tools folder. |
-| `--result FILE` | Also write the result here. A failed run writes its error here too. |
+| `--result FILE` | Also write the result here. A failed run writes its error here too. A wrong command line (exit code 2) ends before the file is written. |
 | `--accept-msvc-license` | You accept [Microsoft's licence for Visual Studio Build Tools](https://go.microsoft.com/fwlink/?LinkId=2179911). When no Visual Studio with the C++ tools and no Windows SDK is installed, Microsoft's compiler libraries and Windows SDK are fetched from Microsoft. Without this option such a PC ends with exit code 20, and the message gives the licence's address. |
 | `--msvc-method packages\|installer` | How Microsoft's files are fetched. `packages` (default): into the tools folder, without administrator rights. `installer`: Microsoft's Build Tools installer; Windows asks once for an administrator's consent. |
 | `--portable-only` | Fetch the pinned tools and Microsoft's files even when the PC has its own. An installed Visual Studio is left alone; Microsoft's files then need `--accept-msvc-license`. |
@@ -45,7 +49,11 @@ starts then share.
 | `--no-dlc`, `--jobs N`, `--no-lto`, `--low-memory`, `--redo STEP` | As in `bo2zm_install.py`. |
 
 Running the same command again carries on where the last run stopped: finished build steps and unpacked tools are
-kept.
+kept. A run with other modes keeps the tools and the source copy and runs the game-file, code and shader steps
+again. A kit whose scripts or source changed runs every build step again.
+
+A wrapper written as a `.cmd` file passes the options on with `%*`. cmd splits numbered arguments (`%1`) at commas,
+so `--modes zm,mp,cp` arrives broken that way.
 
 ## What it prints
 
@@ -87,12 +95,14 @@ file metadata.
 
 | Tool | Pinned version | Download | Used for |
 |---|---|---|---|
-| Git for Windows | 2.56.1.2 (`Git-…-64-bit.tar.bz2`) | 208 MB | bash: every build script is a bash script |
-| CMake | 4.4.6 | 55 MB | the C++ builds |
+| Git for Windows | 2.56.1.2 (`Git-…-64-bit.tar.bz2`) | 208 MB, 0.69 GB unpacked | bash: every build script is a bash script |
+| CMake | 4.4.6 | 54 MB, 0.16 GB unpacked | the C++ builds |
 | Ninja | 1.13.2 | 0.3 MB | the C++ builds |
-| LLVM | 20.1.8 (`clang+llvm-…-x86_64-pc-windows-msvc.tar.xz`) | 940 MB | clang, lld-link, llvm-rc. Only `bin/` and `lib/clang/` are unpacked. |
+| LLVM | 20.1.8 (`clang+llvm-…-x86_64-pc-windows-msvc.tar.xz`) | 940 MB, 3.3 GB unpacked | clang, lld-link, llvm-rc. Only `bin/` and `lib/clang/` are unpacked. |
 | capstone | 5.0.6 (wheel) | 1.3 MB | `tools/codegen_gaps.py`, the Campaign's code generation. Fetched only when `cp` is built. |
 | Python | 3.14.11 (embeddable) | 13 MB | Only when no Python 3.11 or later is installed. |
+
+The sizes are measured, except Python's.
 
 A tool the PC already has in its usual place, in a version the build accepts (CMake 3.25, clang 20), is used as it
 is. The build scripts find the fetched tools through `BO2_BASH`, `BO2_CMAKE_DIR`, `BO2_NINJA` and `BO2_LLVM_DIR`,
@@ -102,23 +112,31 @@ which `tools/toolchain.sh` already reads; capstone is found through `PYTHONPATH`
 
 clang compiles the game against Microsoft's C and C++ headers and links Microsoft's libraries. LLVM ships neither.
 
-1. An installed copy is always used when there is one. It is found the way clang finds it: `vswhere`, the registry,
-   the usual folders, and the variables of a Visual Studio command prompt.
+1. An installed copy is used when there is one. It is found the way clang finds it: `vswhere`, the registry,
+   the usual folders, and the variables of a Visual Studio command prompt. `--portable-only` skips this step: only
+   the copy in the tools folder counts then (the kit sets `BO2_MSVC_PORTABLE_ONLY=1` for itself).
 2. Without one, and with `--accept-msvc-license`, method `packages` fetches Microsoft's own files into
    `<tools>\msvc`. It reads Microsoft's channel list (`https://aka.ms/vs/17/release/channel`), follows it to the
    package list of Visual Studio 2022, and downloads from Microsoft's servers:
    - the newest toolset's packages `Microsoft.VC.<version>.Tools.HostX64.TargetX64.base`, its English
      `…Tools.HostX64.TargetX64.Res.base`, `…CRT.Headers.base`, `…CRT.x64.Desktop.base`, `…CRT.x64.Store.base` and
-     `…CRT.Redist.X64.base` (today `<version>` is `14.44.17.14`; 84 MB together);
+     `…CRT.Redist.X64.base` (on 2026-12-20 `<version>` was `14.44.17.14`, which unpacks to `VC\Tools\MSVC\14.44.35207`;
+     six files, 111 MB together). `CRT.x64.Store` holds `msvcrt.lib`, `msvcprt.lib` and `vcruntime.lib`, the import
+     libraries of the DLL runtime;
    - from the package `Win11SDK_10.0.26100`, nine installer files with the cabinets they name: `Universal CRT
      Headers Libraries and Sources`, `Windows SDK for Windows Store Apps Headers`, `Windows SDK for Windows Store
      Apps Headers OnecoreUap`, `Windows SDK for Windows Store Apps Libs`, `Windows SDK Desktop Headers x86`,
      `Windows SDK Desktop Headers x64`, `Windows SDK Desktop Libs x64`, `Windows SDK OnecoreUap Headers x86` and
      `Windows SDK OnecoreUap Headers x64`.
 
+     Measured: 37 files, 196 MB of the package's 536 MB, for SDK version 10.0.26100.
+
    Each file is checked against the SHA-256 in Microsoft's package list. The compiler packages are zip files; the
    SDK's installer files are unpacked with `msiexec /a`, which copies files into a folder and installs nothing. No
-   administrator rights are needed. ATL and MFC are left out: the build uses neither.
+   administrator rights were needed and Windows showed no prompt. Together they unpack to 0.95 GB. ATL and MFC are
+   left out: the build uses neither. `vctip.exe`, the helper Microsoft's linker starts to report telemetry, is
+   deleted from the copy: CMake's first test links with that linker, and the helper then stayed for minutes after
+   the build and kept the tools folder in use. The linker works without it.
 3. Method `installer` downloads `vs_BuildTools.exe`, checks its Microsoft signature, and runs it with `--quiet
    --wait --norestart` for `Microsoft.VisualStudio.Workload.VCTools`,
    `Microsoft.VisualStudio.Component.VC.Tools.x86.x64` and `Microsoft.VisualStudio.Component.Windows11SDK.26100`.
@@ -134,17 +152,44 @@ Redistributable.
 
 ## Disk and time
 
-These are estimates. No unattended build has been timed.
+Measured on the PC named at the top, with everything fetched (`--portable-only`), a disc image, no DLC, and the
+tools, work and output folders on one drive.
 
-- Tools, when everything is fetched: about 1.3 GB of downloads and about 5 GB unpacked, plus about 3 GB for
-  Microsoft's files with method `packages`. The archives are deleted after unpacking.
-- The build: the run asks for about 15 GB in the work folder, plus the size of the chosen modes' game files when the
-  game is a disc image or sits on another drive. An extracted game folder on the same drive is hard-linked. The
-  output folder needs about 1 GB on the same drive as the work folder, and a copy of the game files on another
-  drive. The kit's README asks for about 30 GB for both systems.
-- Time: the kit's README gives about half an hour for Zombies alone on a 16-thread PC and more for each extra mode.
-  Downloading and unpacking the tools comes on top, once.
-- Memory: 16 GB or more. The build picks its number of parallel jobs from the PC's memory.
+| | Zombies alone | All three modes |
+|---|---|---|
+| Downloads | 1.51 GB: 1.20 GB of pinned tools, 0.31 GB from Microsoft (capstone's 1.3 MB only with Campaign) | the same |
+| Tools folder | 5.1 GB unpacked; about 6.3 GB at its peak, while LLVM's archive is still there | the same |
+| Fetching and unpacking the tools | 1 min 34 s on a fast connection (the 940 MB of LLVM came in 12 s) | the same, once |
+| Build | 5 min 40 s | 26 min 13 s |
+| Whole first run | about 7 min | 27 min 52 s |
+| Work folder at its peak | 5.5 GB | 13.5 GB (7.6 GB of it the game files) |
+| Output folder | 3.9 GB | 10.4 GB |
+| Work and output together on disk | 5.6 GB | 12.7 GB: the output's game files are hard links into the work folder |
+
+The build steps of the run with all three modes:
+
+| Step | Time |
+|---|---|
+| copy the source tree | 5 s |
+| lay out the game files from the disc image | 4 s |
+| decrypt and check the programs | under 1 s |
+| generate the C++ of bo2zm | 42 s |
+| generate the C++ of the campaign | 20 s |
+| shader library of Zombies and Multiplayer (13,667 shaders) | 7 min 24 s |
+| shader library of the campaign (19,842 shaders) | 12 min 36 s |
+| build bo2zm.exe | 2 min 39 s |
+| build bo2cp.exe | 2 min 23 s |
+| put the folder together, write recomp.json | under 1 s |
+
+Zombies alone has 4,404 shaders, which take 2 min 13 s. Adding Multiplayer and Campaign to a finished Zombies build
+took 24 min 14 s: the tools and the source copy were kept, the code and shader steps ran again, and bo2zm.exe
+needed 36 s.
+
+- The free-space check asks for more than the build used: 19 GB for all three modes from a disc image (8 GB for the
+  build, 3 GB for the output, and the game files), against a measured 13.5 GB.
+- With the output folder on another drive it holds its own copy of the game files.
+- Memory: 16 GB or more. The build picks its number of parallel jobs from the PC's memory (16 jobs on the PC
+  measured).
 
 ## The result file: recomp.json
 
@@ -176,7 +221,8 @@ recompiled games too: a launcher needs only this file to list, start and back up
                                 "title-update-18/default_mp.xexp": "…",
                                 "decrypted/default_mp.image.bin": "…", "decrypted/default.image.bin": "…"}},
  "process": {"relaunches": true, "note": "…", "programs": ["windows/bo2zm/bo2cp.exe", "windows/bo2zm/bo2zm.exe"]},
- "requirements": {"gpu": "Vulkan 1.3", "runtime": "Microsoft Visual C++ Redistributable (x64)"}
+ "requirements": {"gpu": "Vulkan 1.3", "runtime": "Microsoft Visual C++ Redistributable (x64)",
+                  "runtime_included": true}
 }
 ```
 
@@ -194,7 +240,7 @@ recompiled games too: a launcher needs only this file to list, start and back up
 | `saves.path` | The folder with the player's saves and settings. `saves.exclude` lists what inside it the build or the game can make again (the DLC, caches, logs). |
 | `inputs.accepted_sha256` | The checksums of the only game files this port is built from. A launcher can check a dump against the first three before it starts a build. |
 | `process` | `relaunches` is true: choosing another mode in the game's menus ends the process and starts the game again as a new one, with the same command line. `programs` are the programs to watch: the game is running while any of them runs. |
-| `requirements` | What the PC needs to play. |
+| `requirements` | What the PC needs to play. `runtime_included` is true when the Visual C++ runtime DLLs lie beside the programs: the PC then needs no Redistributable. |
 
 Notes on the arguments:
 
@@ -208,36 +254,35 @@ Notes on the arguments:
 
 ## The Visual C++ runtime
 
-Investigated, and left as it is.
+The layout step copies Microsoft's runtime DLLs beside the programs, so the game starts on a PC without the Visual
+C++ Redistributable.
 
-- Where the linkage is set: nowhere. `app/CMakeLists.txt`, `campaign/CMakeLists.txt`, `sdk/CMakeLists.txt` and
-  `sdk/cmake/*.cmake` never set `CMAKE_MSVC_RUNTIME_LIBRARY` or `MSVC_RUNTIME_LIBRARY`, and the build scripts pass no
-  such option. With `cmake_minimum_required(VERSION 3.25)` CMake's default applies: the DLL runtime
-  (`MultiThreadedDLL` for the `RelWithDebInfo` build). In the kit's bundled third-party sources only
-  `sdk/thirdparty/vulkan-loader/CMakeLists.txt` (line 40) picks the static runtime, for itself.
 - The game is four modules that share one runtime: `bo2zm.exe` or `bo2cp.exe`, `rexruntimerd.dll`,
-  `TracyClientrd.dll` and `rexgpu-xenosrd.dll`. They need `vcruntime140.dll`, `vcruntime140_1.dll` and
-  `msvcp140.dll`, which the Visual C++ Redistributable installs.
-- A static runtime would touch: one line before `project()` in `app/CMakeLists.txt` and `campaign/CMakeLists.txt`
-  (`set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")`), or
-  `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded` in both `build_windows.sh` files. Each of the four modules would then
-  carry its own copy of the runtime with its own heap, which is unsafe for C++ objects that cross between them. A
-  safe static build also needs the three DLLs built as static libraries (`sdk/src/graphics/CMakeLists.txt` already
-  has a `STATIC` branch for `rexgpu-xenos`), which is a change to the SDK's build.
-- App-local DLLs would touch only the layout step: `step_layout_windows` in `tools/install/bo2zm_install.py` would
-  copy the DLLs of `VC\Redist\MSVC\<version>\x64\Microsoft.VC143.CRT` beside the programs.
-  `bootstrap_tools.find_msvc()` already returns that folder as `redist`, for an installed copy and for the fetched
-  one. No build flag changes. Microsoft's licence terms for redistributing those DLLs apply.
+  `TracyClientrd.dll` and `rexgpu-xenosrd.dll`. Their import tables name `MSVCP140.dll`,
+  `MSVCP140_ATOMIC_WAIT.dll`, `VCRUNTIME140.dll` and `VCRUNTIME140_1.dll`, and the universal C runtime
+  (`api-ms-win-crt-*`), which is part of Windows 10 and 11.
+- `step_layout_windows` in `tools/install/bo2zm_install.py` copies those four DLLs (`PC_VC_RUNTIME`) from
+  `VC\Redist\MSVC\<version>\x64\Microsoft.VC143.CRT` of the compiler libraries the build used, the fetched copy
+  or an installed one. `bootstrap_tools.find_msvc()` returns that folder as `redist`. No build flag changes.
+  Microsoft's licence terms for redistributing those DLLs apply.
+- Checked: the running programs loaded the four DLLs from their own folder. A PC without the Redistributable was not
+  at hand, so that start itself is untested.
+- When no redistributable folder is found, nothing is copied, the build still succeeds, and `recomp.json` has
+  `"runtime_included": false`.
+- The linkage is set nowhere in the build: with `cmake_minimum_required(VERSION 3.25)` CMake's default applies, the
+  DLL runtime. A static runtime would give each of the four modules its own copy with its own heap, which is unsafe
+  for C++ objects that cross between them.
 - The kit's own tools in `runtime/host` (`xexdump.exe`, `rexglue.exe`, `rexruntime.dll`, the shader tools) are
-  prebuilt with the DLL runtime. Only a new runtime package (`tools/build_host.sh`, `make_runtime.py`) changes
-  that. The unattended run puts the fetched runtime DLLs on `PATH` for them.
+  prebuilt with the DLL runtime. The unattended run puts the fetched runtime DLLs on `PATH` for them.
 
 ## What remains manual
 
 - Dumping the game. The kit needs the player's own Xbox 360 copy and Title Update 18.
 - Accepting Microsoft's licence: the launcher passes `--accept-msvc-license` after the player agreed.
 - One administrator consent, only with `--msvc-method installer`.
-- The Visual C++ Redistributable on a PC that has none, to start the finished game (see above).
+- The Windows Firewall question. Each program (`bo2zm.exe`, `bo2cp.exe`) opens network sockets when it starts, and
+  Windows shows its "Windows Security" window about two seconds later, once for each program's path. The game runs
+  on while the window waits. Allowing access needs an administrator; Cancel keeps the game working for one PC.
 - Making a kit from this branch: `make_kit.py` still needs a runtime package and an exported source tree with the
   SDK's third-party sources. `--windows-only` makes a kit without the Switch driver.
 
@@ -248,4 +293,6 @@ Investigated, and left as it is.
 - Microsoft's files follow the live channel of Visual Studio 2022, so the toolset version moves with Microsoft's
   updates. `MSVC_MANIFEST_URL` in `bootstrap_tools.py` pins one package list instead.
 - `WORK_BYTES`, `OUT_BYTES` (`unattended_build.py`), `MICROSOFT_BYTES` and each pin's `unpacked_mb`
-  (`bootstrap_tools.py`) are estimates to replace with measured values.
+  (`bootstrap_tools.py`) are measured values, rounded up. Measure again when a pin changes.
+- A build under the Windows temporary folder works. Git's bash shows that folder as `/tmp`, and `MSYS_NO_PATHCONV`
+  in the caller's environment then breaks the build scripts: leave that variable unset.
