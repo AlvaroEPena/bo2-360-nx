@@ -21,6 +21,7 @@ drive as your game files), and these free tools:
   - for the Switch: devkitPro (devkitpro.org) with the switch-dev group, switch-zlib and switch-libexpat
   - for Windows: LLVM 20 or later (winget install LLVM.LLVM) and Visual Studio's "Desktop development with C++"
     build tools
+  - for the Campaign: the Python package capstone (python -m pip install capstone)
 
 To play: a Switch that runs homebrew (custom firmware such as Atmosphere), and/or a Windows PC with a GPU that has
 Vulkan 1.3.
@@ -57,6 +58,17 @@ Windows players as it is.
 
 Zombies and Multiplayer are one program (bo2zm), Campaign is another (bo2cp); a build with only some modes can
 switch only to those in the game's menus.
+
+
+Without questions (for a launcher or a script)
+----------------------------------------------
+"Unattended build.cmd" builds the Windows game with one command and asks nothing:
+    "Unattended build.cmd" --game-files "D:\my dumps\Black Ops II"
+It downloads the tools above that this PC lacks into the tools folder here (Python, Git for Windows, CMake, Ninja,
+LLVM), checks each download, builds, and writes build\recomp.json, which says where the programs are and how to
+start them. Microsoft's compiler libraries and Windows SDK are downloaded from Microsoft when none is installed and
+you add --accept-msvc-license (the licence: https://go.microsoft.com/fwlink/?LinkId=2179911). Each kind of failure
+has its own exit code. source\docs\unattended.md has the options, the exit codes and the file's format.
 
 
 Only the game files

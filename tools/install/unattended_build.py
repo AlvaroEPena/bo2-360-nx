@@ -80,7 +80,7 @@ SCHEMA_VERSION = 1
 GAME_NAME = "Call of Duty: Black Ops II"
 # What the build writes besides the game files, with every mode: the source copy, the generated C++, the object
 # files and debug information of two programs and the SDK, and the shaders while they are compiled. An estimate
-# from the kit's README ("about 30 GB free" for both systems), not a measurement.
+# from the kit's README ("about 30 GB free" for both systems). Nobody has measured it yet.
 WORK_BYTES = 15 * 1000 ** 3
 OUT_BYTES = 1 * 1000 ** 3
 STAGES = ("game-files", "tools", "check", "disk-space", "build", "manifest")
