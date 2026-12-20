@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import bo2zm_install  # noqa: E402
 import game_files  # noqa: E402
-from game_files import ask_choices, ask_yes_no, describe, say  # noqa: E402
+from game_files import NoAnswer, ask_choices, ask_yes_no, describe, say  # noqa: E402
 
 NAME = bo2zm_install.NAME
 TARGETS = [("switch", "Nintendo Switch"), ("windows", "Windows")]
@@ -40,6 +40,15 @@ def load_choices(path):
 
 
 def main(argv=None):
+    try:
+        return ask_and_build(argv)
+    except NoAnswer as e:
+        # The console is closed or another program started the kit: every question needs its option then.
+        return stop(f"{e}. Give --targets, --modes, --dlc and --yes to run without questions, or use the kit's "
+                    "unattended.py.")
+
+
+def ask_and_build(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--kit", required=True)
     p.add_argument("--game-files")

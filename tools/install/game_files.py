@@ -88,19 +88,35 @@ def say(text=""):
     print(text, flush=True)
 
 
+class NoAnswer(Exception):
+    """A question that has no default met the end of input (a closed console, a run started by another program)."""
+
+
+def read_line(question):
+    """One line of input, stripped, or None at the end of input."""
+    try:
+        return input(question + " ").strip()
+    except EOFError:
+        return None
+
+
 def ask(question, default=None):
     """One line of input; Enter gives the default. End of input (a closed console) counts as the default too."""
-    try:
-        answer = input(question + " ").strip()
-    except EOFError:
-        answer = ""
-    return answer or (default or "")
+    return read_line(question) or (default or "")
 
 
 def ask_yes_no(question, default=None):
+    """True or False. Enter gives the default. At the end of input the default is the answer; a question without a
+    default raises NoAnswer there, so a run without a console stops with a clear message."""
     hint = {True: "(Y/n)", False: "(y/N)", None: "(y/n)"}[default]
     while True:
-        answer = ask(f"{question} {hint}").lower()
+        answer = read_line(f"{question} {hint}")
+        if answer is None:
+            if default is None:
+                raise NoAnswer(f'no answer to "{question}": the input ended')
+            say()
+            return default
+        answer = answer.lower()
         if answer in ("y", "yes"):
             return True
         if answer in ("n", "no"):
@@ -111,7 +127,8 @@ def ask_yes_no(question, default=None):
 
 
 def ask_choices(question, options, default=None):
-    """Lets the player pick one or more of options (a list of (key, label)) by number. Returns the chosen keys."""
+    """Lets the player pick one or more of options (a list of (key, label)) by number. Returns the chosen keys. The
+    end of input gives the default, or raises NoAnswer when there is none."""
     for i, (_, label) in enumerate(options, 1):
         say(f"  {i}. {label}")
     keys = [k for k, _ in options]
@@ -119,7 +136,12 @@ def ask_choices(question, options, default=None):
     if default:
         hint = f" [Enter = {' '.join(str(keys.index(k) + 1) for k in default)}]"
     while True:
-        answer = ask(f"{question}{hint}:")
+        answer = read_line(f"{question}{hint}:")
+        if answer is None:
+            if not default:
+                raise NoAnswer(f'no answer to "{question}": the input ended')
+            say()
+            return list(default)
         if not answer and default:
             return list(default)
         picked = []
