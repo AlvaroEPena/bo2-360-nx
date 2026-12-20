@@ -945,7 +945,13 @@ def acquire_packages(tools, status, keep_downloads=False):
     os.makedirs(root, exist_ok=True)
     say("  reading Microsoft's package list")
     selection = select_packages(package_list())
-    record = {"channel": MSVC_MANIFEST_URL or MSVC_CHANNEL, "license": MSVC_LICENSE_URL}
+    record = {}
+    try:  # a run that fetches one piece keeps the record of the other
+        with open(os.path.join(root, "microsoft.json"), encoding="utf-8") as f:
+            record = json.load(f)
+    except (OSError, ValueError):
+        pass
+    record.update({"channel": MSVC_MANIFEST_URL or MSVC_CHANNEL, "license": MSVC_LICENSE_URL})
     try:
         if not status["msvc"]:
             fetch_msvc_packages(selection, root, downloads)
