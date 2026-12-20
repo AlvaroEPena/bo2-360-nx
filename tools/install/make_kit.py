@@ -3,8 +3,9 @@
 The kit is one folder:
   Build bo2-360-nx.bat      double-click: scans Game Files, asks for the systems and modes, builds (install.py)
   Extract game files.bat    double-click: lays out only the chosen modes' game files (extract.py)
-  install.py, extract.py    what the two .bat files start (they run source/tools/install/kit_build.py and
-                            extract_game_files.py)
+  Unattended build.cmd      for a launcher: builds the Windows game without questions (unattended.py)
+  install.py, extract.py,   what the three files above start (they run source/tools/install/kit_build.py,
+  unattended.py             extract_game_files.py and unattended_build.py)
   README.txt                what the kit needs and does (tools/install/kit/README.txt)
   Game Files/               where the player puts the game, Title Update 18 and the DLC
   extras/                   only with --bots-pack: bo2zm_bots.gscpack, copied next to the game when it is there
@@ -18,6 +19,7 @@ Nothing is published: the zip is only written to disk.
 
 usage: python -I tools/install/make_kit.py --runtime <runtime package> [--source <public tree>] [--name "<name>"]
                                            [--out <folder>] [--bots-pack <file>] [--folder-only]
+                                           [--windows-only]
 
   --source       the public source tree to put in the kit as it is (default C:/dev/bo2-360-nx, the export); the SDK's
                  third-party sources come from this checkout
@@ -25,6 +27,8 @@ usage: python -I tools/install/make_kit.py --runtime <runtime package> [--source
   --out          where the zip goes (default: release/ in the data folder, tools/data_dir.sh)
   --bots-pack    a bo2zm_bots.gscpack to ship in extras/
   --folder-only  write the kit folder without zipping it (for testing the kit as a player would unpack it)
+  --windows-only make a kit that builds only the Windows game: the runtime package needs no Switch driver
+                 (make_runtime.py --target windows makes such a package)
 """
 import argparse
 import os
@@ -95,19 +99,24 @@ def text_file(src, dst, **fields):
         f.write(text)
 
 
-def make_kit(name, runtime, out, folder_only, tree, bots_pack):
+def make_kit(name, runtime, out, folder_only, tree, bots_pack, windows_only=False):
     kit = os.path.join(out, name)
     shutil.rmtree(kit, ignore_errors=True)
     os.makedirs(kit)
     say(f"== {name}")
     say(f"  source: {export_source(os.path.join(kit, 'source'), tree)} files")
-    for part in ("host", os.path.join("switch", "portlibs")):
+    for part in ("host",) if windows_only else ("host", os.path.join("switch", "portlibs")):
         if not os.path.isdir(os.path.join(runtime, part)):
-            sys.exit(f"the runtime package lacks {part}: make it with make_runtime.py --target all")
-    shutil.copytree(runtime, os.path.join(kit, "runtime"))
+            sys.exit(f"the runtime package lacks {part}: make it with make_runtime.py --target "
+                     f"{'windows' if windows_only else 'all'}")
+    # A Windows-only kit leaves out the Switch driver even when the runtime package has one.
+    shutil.copytree(runtime, os.path.join(kit, "runtime"),
+                    ignore=(lambda folder, names: ["switch"] if os.path.samefile(folder, runtime) else [])
+                    if windows_only else None)
     for f in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(os.path.join(tree, f), kit)
-    for f in ("Build bo2-360-nx.bat", "Extract game files.bat", "install.py", "extract.py"):
+    for f in ("Build bo2-360-nx.bat", "Extract game files.bat", "Unattended build.cmd", "install.py", "extract.py",
+              "unattended.py"):
         shutil.copy2(os.path.join(TEMPLATE, f), kit)
     text_file(os.path.join(TEMPLATE, "README.txt"), os.path.join(kit, "README.txt"), name=name, rule="=" * len(name))
     text_file(os.path.join(TEMPLATE, "Game Files", "Put your game files here.txt"),
@@ -148,6 +157,7 @@ def main():
     p.add_argument("--out")
     p.add_argument("--bots-pack")
     p.add_argument("--folder-only", action="store_true")
+    p.add_argument("--windows-only", action="store_true")
     args = p.parse_args()
     data = os.path.abspath(data_dir())
     out = os.path.abspath(args.out or os.path.join(data, "release"))
@@ -159,7 +169,8 @@ def main():
     if args.bots_pack and not os.path.isfile(args.bots_pack):
         sys.exit(f"{args.bots_pack} was not found")
     os.makedirs(out, exist_ok=True)
-    make_kit(args.name, os.path.abspath(args.runtime), out, args.folder_only, source, args.bots_pack)
+    make_kit(args.name, os.path.abspath(args.runtime), out, args.folder_only, source, args.bots_pack,
+             args.windows_only)
 
 
 if __name__ == "__main__":
