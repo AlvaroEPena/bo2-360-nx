@@ -5,6 +5,7 @@ the game. It can also be run by hand:
 
   python bootstrap_tools.py --tools <folder> [--only git,cmake,ninja,llvm,capstone,python] [--portable-only]
                             [--no-download] [--allow-unverified] [--keep-downloads] [--list]
+                            [--accept-msvc-license] [--msvc-method packages|installer]
 
 What it fetches (the PINS table below has the exact versions, addresses and checksums):
 
@@ -24,8 +25,10 @@ The build scripts find the tools through the BO2_* variables of tools/toolchain.
 what bootstrap() found.
 
 Microsoft's compiler libraries and the Windows SDK are a separate step, at the end of this file: clang needs their
-headers and import libraries, and they have their own licence. detect_microsoft() finds an installed copy.
-acquire_microsoft() is the hook where a way to fetch them plugs in; it fetches nothing today.
+headers and import libraries, and they have their own licence. detect_microsoft() finds an installed copy, which is
+always preferred. acquire_microsoft() fetches them when none is installed and the player accepted Microsoft's licence
+(--accept-msvc-license): Microsoft's own packages into <tools>/msvc without administrator rights, or, with
+--msvc-method installer, Microsoft's Build Tools installer.
 
 This file runs on Python 3.6 and later, so it can fetch a newer Python for the build.
 """
@@ -41,6 +44,7 @@ import sys
 import tarfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -213,13 +217,17 @@ def download(name, folder, allow_unverified=False, attempts=3):
     raise BootstrapError("{} {} could not be downloaded from {}: {}".format(name, pin["version"], pin["url"], error))
 
 
-def fetch(url, path, label):
-    """url into path. Returns the SHA-256 of what was written."""
+def fetch(url, path, label, hosts=None):
+    """url into path. Returns the SHA-256 of what was written. hosts: when given, the address the download ends at
+    (after redirects) must be on one of these hosts or a subdomain of one."""
     if not url.startswith("https://"):
         raise ValueError("only https downloads are accepted: " + url)
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     h = hashlib.sha256()
     with urllib.request.urlopen(request, timeout=60) as response, open(path, "wb") as f:
+        if hosts and not on_hosts(response.geturl(), hosts):
+            raise ValueError("the download of {} ended at {}, which is not one of {}"
+                             .format(url, response.geturl(), ", ".join(hosts)))
         total = int(response.headers.get("Content-Length") or 0)
         done, shown = 0, 0
         while True:
@@ -236,6 +244,37 @@ def fetch(url, path, label):
         if total and done != total:
             raise ValueError("the download ended after {} of {} bytes".format(done, total))
     return h.hexdigest()
+
+
+def on_hosts(url, hosts):
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and any(host == h or host.endswith("." + h) for h in hosts)
+
+
+def fetch_checked(url, target, sha256, label, hosts=None, attempts=3):
+    """url into target, checked against sha256 (hexadecimal, any case). A file already there with that checksum is
+    kept."""
+    sha256 = sha256.lower()
+    if os.path.isfile(target) and file_sha256(target) == sha256:
+        return target
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    error = None
+    for attempt in range(1, attempts + 1):
+        try:
+            digest = fetch(url, target + ".part", label, hosts)
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            error = e
+            say("    attempt {} of {} failed: {}".format(attempt, attempts, e))
+            time.sleep(5 * attempt)
+            continue
+        if digest != sha256:
+            os.remove(target + ".part")
+            raise BootstrapError("the download of {} does not match its SHA-256 (got {}, expected {}): nothing was "
+                                 "unpacked".format(label, digest, sha256))
+        os.replace(target + ".part", target)
+        return target
+    raise BootstrapError("{} could not be downloaded from {}: {}".format(label, url, error))
 
 
 # --- Unpacking -------------------------------------------------------------------------------------------------------
@@ -255,11 +294,12 @@ def member_path(name, strip, keep):
     return rel
 
 
-def unpack_zip(archive, dest, strip, keep):
+def unpack_zip(archive, dest, strip, keep, unquote=False):
+    """unquote: the names are percent-encoded, as in a Visual Studio package (.vsix)."""
     count = 0
     with zipfile.ZipFile(archive) as z:
         for info in z.infolist():
-            rel = member_path(info.filename, strip, keep)
+            rel = member_path(urllib.parse.unquote(info.filename) if unquote else info.filename, strip, keep)
             if rel is None:
                 continue
             target = long_path(os.path.join(dest, *rel.split("/")))
@@ -515,9 +555,15 @@ def download_bytes(tools, need, portable_only=False):
 #   the MSVC x64 tools   VC\Tools\MSVC\<version>\include and \lib\x64 of Visual Studio or its Build Tools
 #   the Windows SDK      Windows Kits\10\Include\<version> and \Lib\<version>
 #
-# This part only looks for them. A portable copy is recognised in <tools>/msvc, in the same layout an installed copy
-# has (<tools>/msvc/VC/Tools/MSVC/<version>/..., <tools>/msvc/Windows Kits/10/...). acquire_microsoft() is where a
-# method that makes that folder plugs in.
+# An installed copy is found through vswhere, the registry and the usual folders, and is always the one used.
+# Without one, acquire_microsoft() makes a portable copy in <tools>/msvc, in the layout an installed copy has
+# (<tools>/msvc/VC/Tools/MSVC/<version>/..., <tools>/msvc/Windows Kits/10/...).
+#
+# How the build finds them. app/build_windows.sh and campaign/build_windows.sh only name clang to CMake; nothing in
+# them, in tools/toolchain.sh or in the CMake presets points at Microsoft's files. clang looks for an installed
+# Visual Studio and Windows SDK by itself. For a portable copy the same thing a Visual Studio command prompt does
+# works: the INCLUDE and LIB variables, which clang and lld-link read (microsoft_environment() returns them, and
+# bo2zm_install.py adds them to the environment of every build step). No build flag changes.
 
 MSVC_FILES = ("include/vcruntime.h", "include/vector", "lib/x64/msvcrt.lib", "lib/x64/msvcprt.lib",
               "lib/x64/vcruntime.lib")
@@ -589,10 +635,10 @@ def newest(folders):
 def find_msvc(tools=None, environ=None):
     """The MSVC x64 tools: ({"folder", "version", "source", "portable", "redist"}, "") or (None, why not)."""
     environ = os.environ if environ is None else environ
-    roots = []  # (folder with VC\Tools\MSVC, how it was found, portable)
+    # (folder with VC\Tools\MSVC, how it was found, portable): an installed copy comes first
+    roots = [(folder, how, False) for folder, how in visual_studio_folders()]
     if tools:
         roots.append((os.path.join(tools, "msvc"), "the tools folder", True))
-    roots += [(folder, how, False) for folder, how in visual_studio_folders()]
     candidates = []
     if environ.get("VCToolsInstallDir"):
         candidates.append((environ["VCToolsInstallDir"].rstrip("\\/"), "VCToolsInstallDir", False, None))
@@ -619,8 +665,6 @@ def find_windows_sdk(tools=None, environ=None):
     """The Windows SDK: ({"folder", "version", "source", "portable"}, "") or (None, why not)."""
     environ = os.environ if environ is None else environ
     roots = []
-    if tools:
-        roots.append((os.path.join(tools, "msvc", "Windows Kits", "10"), "the tools folder", True))
     if environ.get("WindowsSdkDir"):
         roots.append((environ["WindowsSdkDir"].rstrip("\\/"), "WindowsSdkDir", False))
     kits = registry_values(r"SOFTWARE\Microsoft\Windows Kits\Installed Roots").get("KitsRoot10")
@@ -628,6 +672,8 @@ def find_windows_sdk(tools=None, environ=None):
         roots.append((kits.rstrip("\\/"), "the registry", False))
     for pf in program_files():
         roots.append((os.path.join(pf, "Windows Kits", "10"), "its usual folder", False))
+    if tools:
+        roots.append((os.path.join(tools, "msvc", "Windows Kits", "10"), "the tools folder", True))
     incomplete = ""
     for root, how, portable in roots:
         versions = [os.path.basename(v) for v in glob.glob(os.path.join(root, "Include", "10.*")) if os.path.isdir(v)]
@@ -680,19 +726,294 @@ def microsoft_environment(status, base=None):
     }
 
 
-# The hook: a function (tools, status) that puts the missing pieces into <tools>/msvc and returns True when it did.
-# None means no method is plugged in, which is the case today.
-MICROSOFT_ACQUIRE = None
+# --- Fetching Microsoft's packages ------------------------------------------------------------------------------------
+#
+# Method "packages" (the default) reads the same lists Microsoft's installer reads and downloads the same files from
+# Microsoft's servers:
+#
+#   MSVC_CHANNEL                the channel list of Visual Studio 2022; its entry
+#                               Microsoft.VisualStudio.Manifests.VisualStudio names the package list (VisualStudio.vsman)
+#   the package list            every package with the address, size and SHA-256 of each of its files
+#
+# Each file is checked against the SHA-256 in the package list before it is unpacked. The two lists themselves are
+# accepted when they come over https from a Microsoft host (Microsoft's servers send the package list in another
+# byte form than the one the channel list has a checksum for, so that checksum cannot be used).
+#
+# The channel is followed as it is, so a run takes the newest 14.x compiler libraries of Visual Studio 2022. What
+# was fetched is recorded in <tools>/msvc/microsoft.json.
+#
+#   MAINTAINER: decide whether to follow the channel (security fixes arrive by themselves) or to pin one package list
+#   by its address (every player gets the same files). MSVC_MANIFEST_URL below pins it when it is not None.
+#
+# The compiler libraries are Visual Studio packages (.vsix, a zip whose files are under Contents/). The Windows SDK
+# is a set of Windows Installer files (.msi) with their cabinets; "msiexec /a" unpacks one into a folder, installs
+# nothing and needs no administrator rights.
+
+MSVC_CHANNEL = "https://aka.ms/vs/17/release/channel"
+MSVC_MANIFEST_URL = None
+MSVC_BOOTSTRAPPER = "https://aka.ms/vs/17/release/vs_BuildTools.exe"
+# The licence of Visual Studio Build Tools 2022, as the channel list gives it for the product
+# Microsoft.VisualStudio.Product.BuildTools.
+MSVC_LICENSE_URL = "https://go.microsoft.com/fwlink/?LinkId=2179911"
+MICROSOFT_HOSTS = ("microsoft.com", "aka.ms", "visualstudio.com")
+# The packages of the newest toolset "Microsoft.VC.<version>.": Microsoft's compiler and linker for x64 (they sit
+# beside the libraries in an installed copy, and clang reads the compiler's version there), their English messages,
+# the C++ headers, the x64 libraries, and the runtime DLLs the kit's own tools need to start.
+MSVC_PACKAGES = ("Tools.HostX64.TargetX64.base", "Tools.HostX64.TargetX64.Res.base", "CRT.Headers.base",
+                 "CRT.x64.Desktop.base", "CRT.Redist.X64.base")
+MSVC_TOOLSET = re.compile(r"^Microsoft\.VC\.(\d+(?:\.\d+)+)\.Tools\.HostX64\.TargetX64\.base$", re.I)
+SDK_PACKAGE = "Win11SDK_10.0.26100"
+# The headers and x64 libraries of the Windows SDK, and the universal C runtime. The build links no ATL or MFC.
+SDK_MSIS = ("Universal CRT Headers Libraries and Sources-x86_en-us.msi",
+            "Windows SDK for Windows Store Apps Headers-x86_en-us.msi",
+            "Windows SDK for Windows Store Apps Libs-x86_en-us.msi",
+            "Windows SDK Desktop Headers x86-x86_en-us.msi",
+            "Windows SDK Desktop Headers x64-x86_en-us.msi",
+            "Windows SDK Desktop Libs x64-x86_en-us.msi",
+            "Windows SDK OnecoreUap Headers x64-x86_en-us.msi")
+SDK_CAB = re.compile(rb"[0-9a-fA-F]{32}\.cab")
+# What method "installer" asks Microsoft's installer for.
+INSTALLER_COMPONENTS = ("Microsoft.VisualStudio.Workload.VCTools",
+                        "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                        "Microsoft.VisualStudio.Component.Windows11SDK.26100")
+# Rounded, for the free-space check: about 85 MB of compiler packages and up to 300 MB of SDK files to download,
+# and what they unpack to. Not measured.
+MICROSOFT_BYTES = 3 * 1000 ** 3
+METHODS = ("packages", "installer")
 
 
-def acquire_microsoft(tools, status):
-    """Asks the plugged-in method for the pieces detect_microsoft() found missing. Returns the new status. Without a
-    method the status comes back as it is, and the caller reports what is missing."""
-    if not status["missing"] or MICROSOFT_ACQUIRE is None:
+def fetch_json(url, label):
+    """A JSON list from a Microsoft host."""
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            if not on_hosts(response.geturl(), MICROSOFT_HOSTS):
+                raise ValueError("it came from {}, which is not a Microsoft host".format(response.geturl()))
+            return json.loads(response.read().decode("utf-8-sig"))
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise BootstrapError("{} could not be read from {}: {}".format(label, url, e))
+
+
+def package_list():
+    """Microsoft's package list of Visual Studio 2022 (about 20 MB of JSON)."""
+    url = MSVC_MANIFEST_URL
+    if not url:
+        channel = fetch_json(MSVC_CHANNEL, "Microsoft's channel list")
+        for item in channel.get("channelItems", []):
+            if item.get("id") == "Microsoft.VisualStudio.Manifests.VisualStudio" and item.get("payloads"):
+                url = item["payloads"][0]["url"]
+        if not url:
+            raise BootstrapError("Microsoft's channel list names no package list")
+    if not on_hosts(url, MICROSOFT_HOSTS):
+        raise BootstrapError("the package list's address {} is not on a Microsoft host".format(url))
+    return fetch_json(url, "Microsoft's package list")
+
+
+def select_packages(manifest):
+    """What to download: {"toolset", "msvc": [file], "sdk_version", "sdk": {name: file}} where a file is
+    {"name", "url", "sha256", "size", "package"}. sdk holds every file of the SDK package by its bare name; the
+    installer files in SDK_MSIS say which cabinets they need once they are downloaded."""
+    packages = manifest.get("packages", [])
+    toolsets = sorted({m.group(1) for m in (MSVC_TOOLSET.match(p.get("id", "")) for p in packages) if m},
+                      key=version_tuple)
+    if not toolsets:
+        raise BootstrapError("Microsoft's package list has no x64 compiler toolset")
+    toolset = toolsets[-1]
+
+    def files(package):
+        return [{"name": f["fileName"].replace("\\", "/").rsplit("/", 1)[-1], "url": f["url"], "sha256": f["sha256"],
+                 "size": f.get("size", 0), "package": package["id"]} for f in package.get("payloads", [])]
+
+    msvc = []
+    for suffix in MSVC_PACKAGES:
+        wanted = "microsoft.vc.{}.{}".format(toolset, suffix).lower()
+        found = [p for p in packages if p.get("id", "").lower() == wanted
+                 and (p.get("language") or "en-US").lower() in ("en-us", "neutral")]
+        if not found:
+            raise BootstrapError("Microsoft's package list has no package {}".format(wanted))
+        msvc += files(found[0])
+    sdk = [p for p in packages if p.get("id", "").lower() == SDK_PACKAGE.lower()]
+    if not sdk:
+        raise BootstrapError("Microsoft's package list has no package {}".format(SDK_PACKAGE))
+    sdk_files = {f["name"]: f for f in files(sdk[0])}
+    lacking_msis = [m for m in SDK_MSIS if m not in sdk_files]
+    if lacking_msis:
+        raise BootstrapError("the package {} has no {}".format(SDK_PACKAGE, ", ".join(lacking_msis)))
+    return {"toolset": toolset, "msvc": msvc, "sdk_version": sdk[0].get("version"), "sdk": sdk_files}
+
+
+def fetch_file(entry, folder):
+    return fetch_checked(entry["url"], os.path.join(folder, entry["name"]), entry["sha256"], entry["name"],
+                         MICROSOFT_HOSTS)
+
+
+def cabinets(msi):
+    """The names of the cabinet files a Windows Installer file reads: they are plain text inside it."""
+    with open(msi, "rb") as f:
+        return sorted({name.decode("ascii") for name in SDK_CAB.findall(f.read())})
+
+
+def unpack_msi(msi, dest):
+    """The files of a Windows Installer package into dest ("msiexec /a": an administrative image, which copies files
+    and installs nothing). Its cabinets are beside it."""
+    command = 'msiexec.exe /a "{}" /quiet /qn TARGETDIR="{}"'.format(msi, dest)
+    for attempt in range(10):
+        r = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=quiet_flags())
+        if r.returncode != 1618:  # 1618: another installation is running; Windows runs one at a time
+            break
+        time.sleep(15)
+    if r.returncode != 0:
+        raise BootstrapError("msiexec could not unpack {} (exit {})".format(os.path.basename(msi), r.returncode))
+
+
+def move_into_place(source, dest):
+    if os.path.isdir(dest):
+        shutil.rmtree(long_path(dest))
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    os.replace(source, dest)
+
+
+def fetch_msvc_packages(selection, root, downloads):
+    """The compiler libraries into <root>/VC."""
+    partial = os.path.join(root, "vc.partial")
+    if os.path.isdir(partial):
+        shutil.rmtree(long_path(partial))
+    for entry in selection["msvc"]:
+        say("  {}: downloading ({:.0f} MB)".format(entry["package"], entry["size"] / 1e6))
+        archive = fetch_file(entry, downloads)
+        try:
+            unpack_zip(archive, partial, 1, ("VC/",), unquote=True)
+        except (OSError, zipfile.BadZipFile) as e:
+            raise BootstrapError("{} could not be unpacked: {}".format(entry["name"], e))
+    if not glob.glob(os.path.join(partial, "VC", "Tools", "MSVC", "*", "lib", "x64", "msvcrt.lib")):
+        raise BootstrapError("Microsoft's packages did not unpack to VC/Tools/MSVC/<version>/lib/x64: their layout "
+                             "changed")
+    move_into_place(os.path.join(partial, "VC"), os.path.join(root, "VC"))
+    shutil.rmtree(long_path(partial), ignore_errors=True)
+
+
+def fetch_sdk_packages(selection, root, downloads):
+    """The Windows SDK's headers and x64 libraries into <root>/Windows Kits/10."""
+    partial = os.path.join(root, "sdk.partial")
+    if os.path.isdir(partial):
+        shutil.rmtree(long_path(partial))
+    os.makedirs(partial)
+    folder = os.path.join(downloads, "winsdk")
+    for name in SDK_MSIS:
+        msi = fetch_file(selection["sdk"][name], folder)
+        needed = [c for c in cabinets(msi) if c in selection["sdk"]]
+        size = sum(selection["sdk"][c]["size"] for c in needed)
+        say("  {}: downloading {} cabinets ({:.0f} MB)".format(name[:-4], len(needed), size / 1e6))
+        for cab in needed:
+            fetch_file(selection["sdk"][cab], folder)
+        unpack_msi(msi, partial)
+    kit = os.path.join(partial, "Windows Kits", "10")
+    if not glob.glob(os.path.join(kit, "Include", "10.*", "um", "windows.h")):
+        raise BootstrapError("the Windows SDK did not unpack to Windows Kits/10/Include/<version>: its layout "
+                             "changed")
+    # Only the x64 libraries are linked.
+    for other in glob.glob(os.path.join(kit, "Lib", "10.*", "*", "*")):
+        if os.path.basename(other).lower() in ("x86", "arm", "arm64"):
+            shutil.rmtree(long_path(other), ignore_errors=True)
+    move_into_place(kit, os.path.join(root, "Windows Kits", "10"))
+    shutil.rmtree(long_path(partial), ignore_errors=True)
+
+
+def acquire_packages(tools, status, keep_downloads=False):
+    """Method "packages": the pieces status lacks, from Microsoft's servers into <tools>/msvc."""
+    root = os.path.join(tools, "msvc")
+    downloads = os.path.join(tools, "downloads", "microsoft")
+    os.makedirs(root, exist_ok=True)
+    say("  reading Microsoft's package list")
+    selection = select_packages(package_list())
+    record = {"channel": MSVC_MANIFEST_URL or MSVC_CHANNEL, "license": MSVC_LICENSE_URL}
+    try:
+        if not status["msvc"]:
+            fetch_msvc_packages(selection, root, downloads)
+            record["msvc"] = {"toolset": selection["toolset"],
+                              "files": {e["name"]: e["sha256"].lower() for e in selection["msvc"]}}
+        if not status["sdk"]:
+            fetch_sdk_packages(selection, root, downloads)
+            record["sdk"] = {"package": SDK_PACKAGE, "version": selection["sdk_version"], "installers": SDK_MSIS}
+    except OSError as e:
+        raise BootstrapError("Microsoft's packages could not be unpacked into {}: {}".format(root, e))
+    with open(os.path.join(root, "microsoft.json"), "w", encoding="utf-8") as f:
+        json.dump(record, f, indent=1)
+    if not keep_downloads:
+        shutil.rmtree(long_path(downloads), ignore_errors=True)
+
+
+def signed_by_microsoft(path):
+    """Whether Windows accepts the file's signature and Microsoft signed it."""
+    script = ("$s = Get-AuthenticodeSignature -LiteralPath $env:BO2_SIGNED_FILE; "
+              "if ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match 'O=Microsoft Corporation') "
+              "{ exit 0 } else { exit 1 }")
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                           env=dict(os.environ, BO2_SIGNED_FILE=path), stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300,
+                           creationflags=quiet_flags())
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
+
+
+def acquire_installer(tools):
+    """Method "installer": Microsoft's Build Tools installer, without its windows. It installs Visual Studio Build
+    Tools for the whole PC, so Windows asks once for an administrator's consent."""
+    downloads = os.path.join(tools, "downloads", "microsoft")
+    os.makedirs(downloads, exist_ok=True)
+    exe = os.path.join(downloads, "vs_BuildTools.exe")
+    say("  downloading Microsoft's Build Tools installer")
+    try:
+        fetch(MSVC_BOOTSTRAPPER, exe, "vs_BuildTools.exe", MICROSOFT_HOSTS)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise BootstrapError("Microsoft's Build Tools installer could not be downloaded: {}".format(e))
+    # The installer has no fixed version, so no checksum can be pinned: its Microsoft signature is checked instead.
+    if not signed_by_microsoft(exe):
+        os.remove(exe)
+        raise BootstrapError("the downloaded Build Tools installer has no valid Microsoft signature: it was not run")
+    command = [exe, "--quiet", "--wait", "--norestart", "--nocache"]
+    for component in INSTALLER_COMPONENTS:
+        command += ["--add", component]
+    say("  installing Visual Studio Build Tools (Windows asks for an administrator's consent; this takes a while)")
+    try:
+        r = subprocess.run(command, stdin=subprocess.DEVNULL)
+    except OSError as e:
+        raise BootstrapError("Microsoft's Build Tools installer could not start: {}".format(e), "missing")
+    if r.returncode not in (0, 3010):  # 3010: installed, and Windows wants a restart
+        raise BootstrapError("Microsoft's Build Tools installer ended with exit code {} (1602: the consent was "
+                             "refused)".format(r.returncode), "missing")
+
+
+def acquire_microsoft(tools, status, accepted=False, method="packages", keep_downloads=False):
+    """Fetches what detect_microsoft() found missing and returns the new status. Nothing is fetched when nothing is
+    missing. accepted: the player agreed to Microsoft's licence (--accept-msvc-license); without it this raises
+    BootstrapError of kind "missing" with the licence's address."""
+    if not status["missing"]:
         return status
-    if MICROSOFT_ACQUIRE(tools, status):
-        return detect_microsoft(tools)
+    say("  Microsoft's licence for these files: " + MSVC_LICENSE_URL)
+    if not accepted:
+        raise BootstrapError("; ".join(status["missing"]) + ". They can be fetched from Microsoft by this command: "
+                             "read Microsoft's licence at {} and, when you accept it, run again with "
+                             "--accept-msvc-license".format(MSVC_LICENSE_URL), "missing")
+    if method == "installer":
+        acquire_installer(tools)
+    else:
+        acquire_packages(tools, status, keep_downloads)
+    status = detect_microsoft(tools)
+    if status["missing"]:
+        raise BootstrapError("after fetching Microsoft's files these are still missing: "
+                             + "; ".join(status["missing"]), "missing")
     return status
+
+
+def runtime_path(status):
+    """The folder with the Visual C++ runtime DLLs of a portable copy, or None. On PATH it lets the kit's own tools
+    start on a PC without the Visual C++ Redistributable."""
+    msvc = status.get("msvc")
+    return msvc["redist"] if msvc and msvc["portable"] and msvc.get("redist") else None
 
 
 # --- Command line ----------------------------------------------------------------------------------------------------
@@ -706,6 +1027,12 @@ def main(argv=None):
     p.add_argument("--allow-unverified", action="store_true", help="accept a download whose pin has no SHA-256")
     p.add_argument("--keep-downloads", action="store_true", help="keep the archives after unpacking")
     p.add_argument("--list", action="store_true", help="show the pinned versions and stop")
+    p.add_argument("--accept-msvc-license", action="store_true",
+                   help="you accept Microsoft's licence (" + MSVC_LICENSE_URL + "): fetch Microsoft's compiler "
+                        "libraries and Windows SDK when none is installed")
+    p.add_argument("--msvc-method", choices=METHODS, default="packages",
+                   help="packages: Microsoft's files into the tools folder, no administrator rights (default); "
+                        "installer: Microsoft's Build Tools installer, one administrator prompt")
     args = p.parse_args(argv)
     if args.list:
         for name, pin in PINS.items():
@@ -729,6 +1056,13 @@ def main(argv=None):
     for name, value in environment(found).items():
         say("{}={}".format(name, value))
     status = detect_microsoft(tools)
+    if status["missing"] and not args.no_download:
+        try:
+            status = acquire_microsoft(tools, status, args.accept_msvc_license, args.msvc_method,
+                                       args.keep_downloads)
+        except BootstrapError as e:
+            say("ERROR: " + str(e))
+            return 1
     for piece, label in (("msvc", "MSVC x64 tools"), ("sdk", "Windows SDK")):
         if status[piece]:
             say("  {}: {} {} (found through {})".format(label, status[piece]["folder"], status[piece]["version"],

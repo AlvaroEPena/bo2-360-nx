@@ -19,7 +19,15 @@ them. docs/unattended.md has the whole description.
   --tools FOLDER        where fetched tools are kept (default: tools in the kit)
   --skip-bootstrap      download nothing: use the tools that are installed or already in the tools folder
   --result FILE         also write the result here, for a failed run too
-  --portable-only       fetch the pinned tools even when this PC has its own
+  --accept-msvc-license you accept Microsoft's licence for Visual Studio Build Tools
+                        (https://go.microsoft.com/fwlink/?LinkId=2179911): when no Visual Studio with the C++ tools
+                        and no Windows SDK is installed, Microsoft's compiler libraries and Windows SDK are fetched
+                        from Microsoft. Without this option such a PC ends with exit code 20.
+  --msvc-method M       packages (default): Microsoft's files go into the tools folder, without administrator
+                        rights. installer: Microsoft's Build Tools installer runs without its windows; Windows asks
+                        once for an administrator's consent.
+  --portable-only       fetch the pinned tools even when this PC has its own (an installed Visual Studio is still
+                        used)
   --allow-unverified    accept a tool download whose pin has no SHA-256
   --keep-downloads      keep the tool archives after unpacking
   --ignore-disk-space   build even when the free-space estimate says there is too little room
@@ -152,8 +160,11 @@ class Run:
         download = not self.args.skip_bootstrap
         self.begin("tools", ("fetching the missing tools into " if download else "looking for the tools in ")
                    + self.tools)
+        status = bootstrap_tools.detect_microsoft(self.tools)
         if download:
             need = bootstrap_tools.download_bytes(self.tools, self.need(), self.args.portable_only)
+            if status["missing"] and self.args.accept_msvc_license and self.args.msvc_method == "packages":
+                need += bootstrap_tools.MICROSOFT_BYTES
             free = free_space(self.tools)
             if need and free < need and not self.args.ignore_disk_space:
                 raise Stop(DISK_SPACE, "the tools need about {} in {}, and {} is free"
@@ -165,10 +176,16 @@ class Run:
             raise Stop(TOOL_DOWNLOAD_FAILED, str(e))
         os.environ.update(bootstrap_tools.environment(found))
         os.environ["BO2_TOOLS_DIR"] = self.tools
-        # Microsoft's libraries: found when installed; the hook in bootstrap_tools may fetch them one day.
-        status = bootstrap_tools.detect_microsoft(self.tools)
+        # Microsoft's libraries: an installed copy is used; without one they are fetched when the licence is accepted.
         if status["missing"] and download:
-            bootstrap_tools.acquire_microsoft(self.tools, status)
+            try:
+                status = bootstrap_tools.acquire_microsoft(self.tools, status, self.args.accept_msvc_license,
+                                                           self.args.msvc_method, self.args.keep_downloads)
+            except bootstrap_tools.BootstrapError as e:
+                raise Stop(TOOL_MISSING if e.kind == "missing" else TOOL_DOWNLOAD_FAILED, str(e))
+        runtime = bootstrap_tools.runtime_path(status)
+        if runtime:  # the kit's own tools start with these DLLs on a PC without the Visual C++ Redistributable
+            os.environ["PATH"] = runtime + os.pathsep + os.environ.get("PATH", "")
 
     def check(self):
         self.begin("check", "checking the tools")
@@ -364,6 +381,8 @@ def parser():
     p.add_argument("--tools")
     p.add_argument("--skip-bootstrap", action="store_true")
     p.add_argument("--result")
+    p.add_argument("--accept-msvc-license", action="store_true")
+    p.add_argument("--msvc-method", choices=bootstrap_tools.METHODS, default="packages")
     p.add_argument("--portable-only", action="store_true")
     p.add_argument("--allow-unverified", action="store_true")
     p.add_argument("--keep-downloads", action="store_true")
