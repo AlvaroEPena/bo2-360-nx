@@ -257,10 +257,10 @@ def main():
         entries[line.split('"')[1]] = line
     toml = [entries[k] for k in sorted(entries)]
     header[4] = f"#  {len(toml)} entries; this run: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))
-    with open(OUT_TOML, "w", encoding="utf-8") as f:
+    with open(OUT_TOML, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(header + toml) + "\n")
     os.makedirs(os.path.dirname(OUT_REPORT), exist_ok=True)
-    with open(OUT_REPORT, "w", encoding="utf-8") as f:
+    with open(OUT_REPORT, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(header[3:5] + report) + "\n")
     print(f"measured {len(starts)} functions, {mismatches} file mismatches")
     print(", ".join(f"{k} {v}" for k, v in sorted(counts.items())))

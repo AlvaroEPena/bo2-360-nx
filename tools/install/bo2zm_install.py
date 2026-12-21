@@ -164,12 +164,21 @@ sha256 = game_files.sha256
 link_or_copy = game_files.link_or_copy
 
 
+def copy_file(src, dst):
+    """A copy with src's times, complete under its name or not there. The kit's files are always copied: a build step
+    that writes into the work folder would write into the kit through a hard link."""
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy2(src, dst + ".part")
+    os.replace(dst + ".part", dst)
+
+
 def same_content(a, b):
-    """Whether two files hold the same bytes: one file under two names (a hard link), or the same size and the same
-    SHA-256."""
+    """Whether two files are copies of each other: the same size and the same SHA-256. One file under two names (a
+    hard link, as older kits made) counts as different, because nothing tells whether it changed since the last
+    build."""
     try:
         if os.path.samefile(a, b):
-            return True
+            return False
         if os.path.getsize(a) != os.path.getsize(b):
             return False
         return sha256(a) == sha256(b)
@@ -181,7 +190,7 @@ def mirror(src, dst, skip=lambda rel: False, before=()):
     """Makes dst hold every file of the src tree and returns (files, added, replaced, removed): the relative paths of
     the src tree's files and three counts.
 
-    A file dst lacks is added as a hard link or a copy. A file whose content differs from src's (same_content) is
+    A file dst lacks is added as a copy. A file whose content differs from src's (same_content) is
     replaced by a copy that carries the current time: Ninja rebuilds what is older than its inputs, and the kit's
     file may be older than the last build. before lists the files an earlier call put into dst; those the src tree
     no longer has are removed, with the folders that emptied. Every other file of dst stays: the generated code and
@@ -199,7 +208,7 @@ def mirror(src, dst, skip=lambda rel: False, before=()):
             files.append(rel)
             source, target = os.path.join(dp, n), os.path.join(dst, rel)
             if not os.path.lexists(target):
-                link_or_copy(source, target)
+                copy_file(source, target)
                 added += 1
             elif not same_content(source, target):
                 shutil.copyfile(source, target + ".part")  # a new file: its time is now
@@ -805,7 +814,7 @@ class Installer:
             self.source, self.src, before=record.get("files", ()),
             skip=lambda rel: rel in SKIP_DIRS or rel in SKIP_FILES or (rel.startswith(".") and os.sep not in rel))
         for name in ("rexglue.exe", "rexruntime.dll"):  # codegen.sh runs the code generator from sdk/out/win-amd64
-            link_or_copy(os.path.join(self.host(), name), os.path.join(self.src, "sdk", "out", "win-amd64", name))
+            copy_file(os.path.join(self.host(), name), os.path.join(self.src, "sdk", "out", "win-amd64", name))
         write_json(self.kit_path, {"kit": kit, "files": files})
         say(f"  {len(files)} files: {added} added, {replaced} replaced, {removed} removed")
         if self.copy_without_list:

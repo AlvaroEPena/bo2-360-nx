@@ -18,12 +18,19 @@ set "PYTHONDONTWRITEBYTECODE=1"
 rem The tools folder: the value of --tools on the command line (cmd also splits "--tools=FOLDER" in two), made
 rem absolute. %* still holds every argument after the loop.
 set "TOOLS="
+set "CANCEL="
 :scan
 if [%1]==[] goto scanned
 if /i "%~1"=="--tools" set "TOOLS=%~2"
+if /i "%~1"=="--cancel-file" set "CANCEL=%~2"
 shift
 goto scan
 :scanned
+rem A cancel file left by an earlier run goes now. One that appears from here on, also while Python is downloaded,
+rem ends the run.
+if defined CANCEL if exist "%CANCEL%" del /f /q "%CANCEL%"
+set "BO2_UNATTENDED_CANCEL_CLEARED="
+if defined CANCEL set "BO2_UNATTENDED_CANCEL_CLEARED=1"
 if not defined TOOLS set "TOOLS=%KIT%tools"
 for %%I in ("%TOOLS%") do set "TOOLS=%%~fI"
 set "PYDIR=%TOOLS%\python-%PYVER%"

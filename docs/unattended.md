@@ -155,9 +155,10 @@ versions: the first build step brings the copy in line with the kit it is run fr
 
 - The step runs whenever the kit's source files or host tools changed (one checksum over the contents of every
   source file and the sizes of the host tools), and every later step runs again after it.
-- A file the copy lacks is added, as a hard link when the kit and the work folder are on one drive.
-- A file whose content differs from the kit's is replaced. Two files count as equal when they are one file under two
-  names (a hard link), or when their sizes and their SHA-256 match. The replacement is a copy with the current time,
+- A file the copy lacks is added as a copy, about 400 MB in all. The build steps write into the work folder, and
+  the kit's own files stay as they were unpacked.
+- A file whose content differs from the kit's is replaced. Two files count as equal when their sizes and their
+  SHA-256 match. A hard link, as the 1.1.0-unattended.1 kit made, is replaced by a copy. The replacement is a copy with the current time,
   so Ninja compiles it again even when the kit's file is older than the last build.
 - A file the kit no longer has is removed, when an earlier run of this step put it there. `<work>\kit.json` holds
   that list. Everything else in the copy stays: the generated code (`app\generated`, `campaign\generated`), the
@@ -180,7 +181,7 @@ Checked on 2026-12-20 with a finished Zombies build, the kit and the work folder
   folders were still there. Code generation (45 s) and the shaders (2 min 38 s) ran again and Ninja ran 146 steps;
   the rebuild took about 4 min 25 s in all (it was stopped once on the way, as one of the cancel checks). The new
   text was in the built `rexruntimerd.dll` and in the log of the game started from it.
-- Comparing the 20,320 files took 0.2 s where the copy is hard links. The SHA-256 of the whole tree (397 MB) took
+- The SHA-256 of the whole tree (397 MB) took
   1.7 s with the files in Windows' cache, and 68 to 105 s right after the kit was unpacked, while the virus scanner
   read each file for the first time; the checksum over the kit that every run starts with takes the same time.
 - Untested: a work folder on another drive than the kit (every file is then a copy and is compared by size and
@@ -199,7 +200,8 @@ Three ways end a build, and each leaves the work folder ready for the next run.
 3. **`--cancel-file FILE`.** The run looks for the file twice a second. When it appears the run writes its result
    (`>> result: error 50 cancelled: …` as the last line, the same in `--result`, and `"state": "error"` in
    `--progress-file`), ends every tool and exits with code 50. A file of that name left from an earlier run is
-   removed when a run starts, so the launcher creates it only after the start.
+   removed when a run starts, so the launcher creates it only after the start. One that appears while the command
+  file downloads Python ends the run as soon as Python starts.
 
 A run that was ended by 1 or 2 writes no result line and no result file; its exit code is the one the launcher
 gave, and `--progress-file` still says `running`.

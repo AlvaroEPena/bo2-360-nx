@@ -71,6 +71,7 @@ import datetime
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -110,6 +111,8 @@ STAGES = ("game-files", "tools", "check", "disk-space", "build", "manifest")
 SOLO_ARG = "--net_lan=false"
 # Set for the run that a Python older than 3.11 starts with the fetched Python: a cancel file is new by then.
 SECOND_PYTHON_VARIABLE = "BO2_UNATTENDED_SECOND_PYTHON"
+# Set by the command file, which removes an old cancel file before it may spend time on downloading Python.
+CANCEL_CLEARED_VARIABLE = "BO2_UNATTENDED_CANCEL_CLEARED"
 
 # Progress: where each stage begins on the scale from 0 to 100, and the seconds each build step took on the PC
 # measured on 2026-12-20 (docs/unattended.md). A step that is not listed counts as one second.
@@ -656,6 +659,9 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     args = parser().parse_args(argv)  # a wrong command line ends here with exit code 2
     close_input()
+    for stream in (sys.stdout, sys.stderr):  # a folder name the PC's code page lacks is printed as \\uXXXX
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     run = Run(args)
     code, message, manifest = OK, "", None
     progress = sys.stdout = Progress(run, sys.stdout, args.progress_file)
@@ -692,7 +698,9 @@ def main(argv=None):
 
     if args.cancel_file:
         cancel = os.path.abspath(args.cancel_file)
-        if os.path.isfile(cancel) and not os.environ.get(SECOND_PYTHON_VARIABLE):  # left by an earlier run
+        cleared = os.environ.get(SECOND_PYTHON_VARIABLE) or os.environ.get(CANCEL_CLEARED_VARIABLE)
+        if os.path.isfile(cancel) and not cleared:  # left by an earlier run
+            os.chmod(cancel, stat.S_IWRITE)
             os.remove(cancel)
         if sys.version_info >= bootstrap_tools.PYTHON_MIN:  # with an older Python the second run watches
             watch_cancel_file(cancel, job, lambda: report(CANCELLED, "the run was cancelled: the cancel file {} "
