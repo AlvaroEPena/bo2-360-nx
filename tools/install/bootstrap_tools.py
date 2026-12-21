@@ -119,8 +119,8 @@ def say(text=""):
 
 
 class BootstrapError(Exception):
-    """kind: "download" (fetching or checking a download failed) or "missing" (a tool is not there and was not
-    fetched)."""
+    """kind: "download" (fetching or checking a download failed), "unpack" (a checked download could not be
+    unpacked) or "missing" (a tool is not there and was not fetched)."""
 
     def __init__(self, text, kind="download"):
         super().__init__(text)
@@ -161,6 +161,16 @@ def long_path(path):
     if os.name == "nt" and not path.startswith("\\\\"):
         return "\\\\?\\" + path
     return path
+
+
+def real_path(path):
+    """The absolute path with every junction, symbolic link and short name on the way replaced by the folder it
+    leads to. "msiexec /a" ends with code 1620 when the installer file is reached through a junction and with code
+    1603 when the target folder is. A folder on a mapped network drive keeps its drive letter: the build tools need
+    one."""
+    path = os.path.abspath(path)
+    real = os.path.realpath(path)
+    return path if real.startswith("\\\\") and not path.startswith("\\\\") else real
 
 
 def tool_folder(tools, name):
@@ -871,9 +881,21 @@ def cabinets(msi):
         return sorted({name.decode("ascii") for name in SDK_CAB.findall(f.read())})
 
 
+# What Windows Installer's exit codes mean for an unpack, for the message of a failed one.
+MSIEXEC_CODES = {1601: "the Windows Installer service could not be reached",
+                 1603: "a fatal error while the files were copied; one known cause is a target folder reached through "
+                       "a junction or a symbolic link",
+                 1618: "another installation was running the whole time",
+                 1619: "the installer file could not be opened",
+                 1620: "Windows Installer could not open the installer file; one known cause is a path to it through a "
+                       "junction or a symbolic link",
+                 1632: "the temporary folder is full or cannot be reached"}
+
+
 def unpack_msi(msi, dest):
     """The files of a Windows Installer package into dest ("msiexec /a": an administrative image, which copies files
-    and installs nothing). Its cabinets are beside it."""
+    and installs nothing). Its cabinets are beside it. Both paths are given in their real form (real_path)."""
+    msi, dest = real_path(msi), real_path(dest)
     command = 'msiexec.exe /a "{}" /quiet /qn TARGETDIR="{}"'.format(msi, dest)
     for attempt in range(10):
         r = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -882,7 +904,11 @@ def unpack_msi(msi, dest):
             break
         time.sleep(15)
     if r.returncode != 0:
-        raise BootstrapError("msiexec could not unpack {} (exit {})".format(os.path.basename(msi), r.returncode))
+        raise BootstrapError("unpacking failed: msiexec ended with code {} ({}) while it unpacked {} into {}. "
+                             "The download itself was complete and passed its checksum."
+                             .format(r.returncode, MSIEXEC_CODES.get(r.returncode, "see Windows Installer's error "
+                                                                                   "codes"),
+                                     os.path.basename(msi), dest), "unpack")
 
 
 def move_into_place(source, dest):
@@ -1072,7 +1098,7 @@ def main(argv=None):
     unknown = [n for n in need if n not in PINS]
     if unknown:
         p.error("unknown tool: " + ", ".join(unknown))
-    tools = os.path.abspath(args.tools)
+    tools = real_path(args.tools)
     if args.portable_only:
         os.environ[PORTABLE_ONLY_VARIABLE] = "1"
     try:

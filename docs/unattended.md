@@ -1,8 +1,8 @@
 # Unattended Windows build
 
 A launcher can build and start the Windows game with no mouse and no keyboard. One command takes the folder with the
-player's game files, fetches every tool the PC lacks into the kit's own folder, builds, and writes a result file
-that says where the programs are and how to start them.
+player's game files, fetches every tool the PC lacks into the tools folder, builds, and writes a result file that
+says where the programs are and how to start them.
 
 The kit's interactive files (`Build bo2-360-nx.bat`, `Extract game files.bat`) work as before. This page describes
 the second way in.
@@ -13,8 +13,17 @@ SSD, a GeForce RTX 5080, a disc image of the game and Title Update 18, no DLC. T
 installed Visual Studio was left alone: the build's dependency records name only headers from the tools folder. All
 three modes built from empty folders in one run with exit code 0, and each program started in a window, opened its
 Vulkan renderer and ran for 60 seconds with no error in its log. The numbers on this page come from that PC.
-Untested: a PC with no Visual Studio at all, a controller, full screen, saves, DLC, `--msvc-method installer`, the
-download of Python by `Unattended build.cmd` (the PC had Python 3.12), and a slow connection.
+Untested: a PC with no Visual Studio at all, a controller, full screen, saves, DLC, `--msvc-method installer`, a
+whole build with the Python that `Unattended build.cmd` downloads (the PC had Python 3.12; see below), and a slow
+connection.
+
+A second round on the same PC on 2026-12-20, with Zombies alone, checked the reuse of a work folder by a changed
+kit, a tools folder behind a junction, the place of the downloaded Python, and cancelling. The sections "A work
+folder and a newer kit", "Cancelling a build" and "The tools it fetches" hold what was run and what is untested.
+The download of Python was run with a `PATH` that held no Python: `Unattended build.cmd` fetched Python 3.14.11 into
+the folder named with `--tools` (given once as `--tools "<folder with a space>"` and once as `--tools=<folder>`),
+started `unattended.py` with it, and the run ended as expected with exit code 10 at the game-files check. The kit's
+folder held no `tools` folder and no `__pycache__` folder after all the runs of that round.
 
 ## The command
 
@@ -23,9 +32,14 @@ download of Python by `Unattended build.cmd` (the PC had Python 3.12), and a slo
 ```
 
 `Unattended build.cmd` is at the kit's root, beside `Build bo2-360-nx.bat`. It finds a Python 3.11 or later; when
-none is installed it downloads Python's embeddable package from python.org into `tools\`, checks its SHA-256, and
-uses that. Then it runs `unattended.py`, which runs `source/tools/install/unattended_build.py`. A launcher that has
-its own Python can run `unattended.py` directly with the same options.
+none is installed it downloads Python's embeddable package from python.org into the tools folder (`--tools`, or
+`tools` in the kit when the option is absent), as `<tools>\python-<version>`, checks its SHA-256, and uses that. Then
+it runs `unattended.py`, which runs `source/tools/install/unattended_build.py`. A launcher that has its own Python
+can run `unattended.py` directly with the same options.
+
+With `--tools`, `--work` and `--out` set to folders outside the kit, the kit's folder stays as it was unpacked:
+every download goes to the tools folder, and the command file sets `PYTHONDONTWRITEBYTECODE`, so Python leaves no
+`__pycache__` folders in it. One kit folder and one tools folder can then serve several builds.
 
 It reads no input. Standard input is the null device for it and for every tool it starts. It opens no window of its
 own. A launcher that starts it hidden should start it with a hidden console (`CREATE_NO_WINDOW`), which the tools it
@@ -37,10 +51,11 @@ starts then share.
 | `--out FOLDER` | Where the finished game goes: `<out>\windows\bo2zm`. Default: `build` in the kit. |
 | `--work FOLDER` | Where the build works. The path must have no spaces. Default: `work` in the kit. A path with spaces is replaced by its Windows short name; when Windows has none, the run ends with exit code 2. The build never picks a folder at the root of a drive. |
 | `--modes M` | `zm` (Zombies), `mp` (Multiplayer), `cp` (Campaign), comma-separated. Default: `zm,mp,cp`, the whole game. |
-| `--tools FOLDER` | Where fetched tools are kept. Default: `tools` in the kit. A second run finds them there and downloads nothing. |
+| `--tools FOLDER` | Where fetched tools are kept, the fallback Python included. Default: `tools` in the kit. A second run finds them there and downloads nothing. |
 | `--skip-bootstrap` | Download nothing. Use the tools that are installed or already in the tools folder. |
 | `--result FILE` | Also write the result here. A failed run writes its error here too. A wrong command line (exit code 2) ends before the file is written. |
 | `--progress-file FILE` | Also write the newest progress here as JSON. See "What it prints". |
+| `--cancel-file FILE` | End the run when this file appears. See "Cancelling a build". |
 | `--accept-msvc-license` | You accept [Microsoft's licence for Visual Studio Build Tools](https://go.microsoft.com/fwlink/?LinkId=2179911). When no Visual Studio with the C++ tools and no Windows SDK is installed, Microsoft's compiler libraries and Windows SDK are fetched from Microsoft. Without this option such a PC ends with exit code 20, and the message gives the licence's address. |
 | `--msvc-method packages\|installer` | How Microsoft's files are fetched. `packages` (default): into the tools folder, without administrator rights. `installer`: Microsoft's Build Tools installer; Windows asks once for an administrator's consent. |
 | `--portable-only` | Fetch the pinned tools and Microsoft's files even when the PC has its own. An installed Visual Studio is left alone; Microsoft's files then need `--accept-msvc-license`. |
@@ -51,7 +66,11 @@ starts then share.
 
 Running the same command again carries on where the last run stopped: finished build steps and unpacked tools are
 kept. A run with other modes keeps the tools and the source copy and runs the game-file, code and shader steps
-again. A kit whose scripts or source changed runs every build step again.
+again. A kit whose scripts or source changed runs every build step again; see "A work folder and a newer kit".
+
+`--out`, `--work` and `--tools` are used by their real paths. A junction, a symbolic link or a short name on the way
+is resolved first, and every printed line then shows the resolved path. A folder on a mapped network drive keeps
+its drive letter.
 
 A wrapper written as a `.cmd` file passes the options on with `%*`. cmd splits numbered arguments (`%1`) at commas,
 so `--modes zm,mp,cp` arrives broken that way.
@@ -123,9 +142,102 @@ and the build's own lines are the same as before.
 | 11 | `wrong-game-files` | The game files are not the ones this port is built from: a checksum differs. |
 | 12 | `title-update-missing` | Title Update 18 was not found. |
 | 20 | `tool-missing` | A tool is missing and was not fetched. The message names each one. Microsoft's files without `--accept-msvc-license` end here. |
-| 21 | `tool-download-failed` | A tool could not be downloaded, or its download failed the checksum. |
+| 21 | `tool-download-failed` | A tool could not be downloaded, its download failed the checksum, or the checked download could not be unpacked. An unpack failure's message starts with `unpacking failed` and, for Microsoft's SDK, names msiexec's exit code. |
 | 30 | `build-failed` | A build step failed. The message names the step and its log file in `<work>\logs`. |
 | 40 | `disk-space` | There is not enough free disk space. |
+| 50 | `cancelled` | The file named with `--cancel-file` appeared, and the run ended itself and its tools. |
+| 51 | `work-folder-in-use` | Another build is running in the work folder. The message names its process id. |
+
+## A work folder and a newer kit
+
+The build works in a copy of the kit's source tree, `<work>\src`. A launcher can keep one work folder across kit
+versions: the first build step brings the copy in line with the kit it is run from.
+
+- The step runs whenever the kit's source files or host tools changed (one checksum over the contents of every
+  source file and the sizes of the host tools), and every later step runs again after it.
+- A file the copy lacks is added, as a hard link when the kit and the work folder are on one drive.
+- A file whose content differs from the kit's is replaced. Two files count as equal when they are one file under two
+  names (a hard link), or when their sizes and their SHA-256 match. The replacement is a copy with the current time,
+  so Ninja compiles it again even when the kit's file is older than the last build.
+- A file the kit no longer has is removed, when an earlier run of this step put it there. `<work>\kit.json` holds
+  that list. Everything else in the copy stays: the generated code (`app\generated`, `campaign\generated`), the
+  build folders (`app\out`, `campaign\out`, `sdk\out`), the decrypted programs (`work`) and the logs belong to
+  later steps.
+- `<work>\kit.json` also records the kit: its name (from `kit.json` at the kit's root), the version of the game's
+  project and the checksum. When they differ from the kit in use, the step prints `the kit changed: this work folder
+  was made from <name> <version> <checksum>`, then `kit: <name> <version> <checksum>` and `<n> files: <a> added, <r>
+  replaced, <d> removed`.
+- A work folder made by a kit older than this record has no list. Its changed files are replaced all the same;
+  files the newer kit dropped stay that one time, and the step says so.
+
+Checked on 2026-12-20 with a finished Zombies build, the kit and the work folder on one drive:
+
+- The same command again, nothing changed: 3 s, every step `done earlier`.
+- Then `sdk/src/system/xsocket.cpp` in the kit was replaced by a file with one changed log text and a modification
+  time in 2020, and `README.md` was taken out of the kit. The next run printed `the kit changed`, then `20320 files:
+  0 added, 1 replaced, 1 removed`; the source step took 1 s. The copy's `xsocket.cpp` had the new text and the
+  current time, the kit's file kept its time, `README.md` was gone from the copy, and the generated code and build
+  folders were still there. Code generation (45 s) and the shaders (2 min 38 s) ran again and Ninja ran 146 steps;
+  the rebuild took about 4 min 25 s in all (it was stopped once on the way, as one of the cancel checks). The new
+  text was in the built `rexruntimerd.dll` and in the log of the game started from it.
+- Comparing the 20,320 files took 0.2 s where the copy is hard links. The SHA-256 of the whole tree (397 MB) took
+  1.7 s with the files in Windows' cache, and 68 to 105 s right after the kit was unpacked, while the virus scanner
+  read each file for the first time; the checksum over the kit that every run starts with takes the same time.
+- Untested: a work folder on another drive than the kit (every file is then a copy and is compared by size and
+  SHA-256), and a work folder made by the kit released as 1.1.0-unattended.1 taken over by this one.
+
+## Cancelling a build
+
+Three ways end a build, and each leaves the work folder ready for the next run.
+
+1. **End the process tree.** `taskkill /T /F /PID <pid>` with the process id of `Unattended build.cmd` (or
+   `TerminateProcess` on every process of the tree) ends the command file, Python and every tool.
+2. **End Python alone.** The run puts itself and every tool it starts into one Windows job that ends with it. A
+   launcher that runs `unattended.py` with its own Python ends that one process, and Windows ends bash, CMake,
+   Ninja, clang and the shader compilers with it. Ending only the `cmd.exe` of `Unattended build.cmd` leaves Python
+   running: use the tree, or the cancel file.
+3. **`--cancel-file FILE`.** The run looks for the file twice a second. When it appears the run writes its result
+   (`>> result: error 50 cancelled: …` as the last line, the same in `--result`, and `"state": "error"` in
+   `--progress-file`), ends every tool and exits with code 50. A file of that name left from an earlier run is
+   removed when a run starts, so the launcher creates it only after the start.
+
+A run that was ended by 1 or 2 writes no result line and no result file; its exit code is the one the launcher
+gave, and `--progress-file` still says `running`.
+
+What the next run with the same work folder does:
+
+- While a build runs, `<work>\running.json` holds its process id, its start time and the step it is in. A run that
+  ends by itself, finished or failed, removes the file.
+- A run that finds the file and a living process with that id and start time ends with exit code 51
+  (`work-folder-in-use`).
+- A run that finds the file with no such process prints `the last run in this work folder was stopped during the
+  step <step>: cleaning up after it`, marks that step and the steps that depend on it as to do, and removes the
+  shader steps' scratch folders and half-written record files. Then it carries on: finished steps stay finished,
+  and the stopped step runs again from its inputs. The source copy is compared file by file, the game files are
+  checked by size, a file copied under the name `<file>.part` is copied again, and Ninja builds again every file its
+  log does not show as finished.
+- The tools folder recovers the same way: a tool is unpacked beside its folder and moved into place when complete,
+  and a download is kept only once its checksum matched.
+
+Checked on 2026-12-20 with one Zombies build that was stopped five times and carried on each time with the same
+command:
+
+| Stopped during | How | What followed |
+|---|---|---|
+| the source copy, 1.5 s in | process tree | The next run copied the 12,634 files that were missing. |
+| code generation | Python alone | bash and the code generator ended with it. The next run generated the code again. |
+| the shader step, while compiling | `--cancel-file` | Exit code 50 after 0.2 s, the result line last. The next run removed the scratch folders and built the library again. |
+| `build-windows`, in CMake's configure step | process tree | The next run configured and compiled: 2 min 51 s. |
+| `build-windows`, at Ninja's step 43 of 146 | process tree | The next run compiled the rest: 33 s. |
+
+After each stop no process of the build was left, `running.json` named the step, and the next run printed the
+clean-up line. The finished game started from `recomp.json` and ran for 60 seconds. A run against a work folder
+whose `running.json` named a living process ended with exit code 51; once that process was gone the next run
+cleaned up and finished.
+
+Untested: a stop while the tools are downloaded or unpacked, a stop in the game-files and layout steps, a power
+cut, Multiplayer and Campaign, a launcher whose own job forbids a second job (the tools then end only with the
+process tree, and a cancel file ends the tree with `taskkill`), and `--cancel-file` with a Python older than 3.11.
 
 ## The tools it fetches
 
@@ -172,7 +284,16 @@ clang compiles the game against Microsoft's C and C++ headers and links Microsof
      Measured: 37 files, 196 MB of the package's 536 MB, for SDK version 10.0.26100.
 
    Each file is checked against the SHA-256 in Microsoft's package list. The compiler packages are zip files; the
-   SDK's installer files are unpacked with `msiexec /a`, which copies files into a folder and installs nothing. No
+   SDK's installer files are unpacked with `msiexec /a`, which copies files into a folder and installs nothing.
+   msiexec needs real paths: it ends with code 1620 when the installer file is reached through a junction and with
+   1603 when the target folder is, so the kit resolves the tools folder first. A failed unpack ends the run with
+   exit code 21 and a message that starts with `unpacking failed: msiexec ended with code <n>`. Checked on
+   2026-12-20: with `--tools` naming a junction to another folder, every tool and Microsoft's files were fetched
+   and unpacked into the folder the junction leads to (about 2 minutes), and the build that followed used them.
+   The unpack function of the kit released as 1.1.0-unattended.1, run on one of those installer files, ended with
+   1620 when the file's path passed through the junction and with 1603 when only the target folder's did. A
+   symbolic link, a mapped network drive, and `--work` or `--out` behind a junction in a whole build are untested.
+   No
    administrator rights were needed and Windows showed no prompt. Together they unpack to 0.95 GB. ATL and MFC are
    left out: the build uses neither. `vctip.exe`, the helper Microsoft's linker starts to report telemetry, is
    deleted from the copy: CMake's first test links with that linker, and the helper then stayed for minutes after
@@ -380,6 +501,7 @@ upstream's and still lists the driver's files. A kit made this way on 2026-12-20
 
 - A new tool version: change `version`, `url` and `sha256` in `PINS` together, and take the checksum from the
   publisher. The Python pin is also in `Unattended build.cmd`.
+- `make_kit.py` writes `kit.json` with the kit's name at the kit's root. A build records it in `<work>\kit.json`.
 - Microsoft's files follow the live channel of Visual Studio 2022, so the toolset version moves with Microsoft's
   updates. `MSVC_MANIFEST_URL` in `bootstrap_tools.py` pins one package list instead.
 - `WORK_BYTES`, `OUT_BYTES` (`unattended_build.py`), `MICROSOFT_BYTES` and each pin's `unpacked_mb`

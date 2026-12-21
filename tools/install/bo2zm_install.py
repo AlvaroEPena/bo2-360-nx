@@ -26,6 +26,11 @@ a step whose inputs changed (other modes, other DLC) runs again with everything 
 output goes to <work>/logs/<step>.log. Nothing is uploaded, and nothing is written outside the output and work
 folders: the kit's source tree is copied (as hard links when it can) into <work>/src and built there.
 
+A work folder follows its kit: when the kit's files changed, the source copy is brought in line with them (changed
+files replaced, files the kit dropped removed) and the steps after it run again. <work>/kit.json records the kit the
+copy was made from. <work>/running.json exists while a run is going; a run that finds one left by a run that was
+stopped (a killed process, a power cut) clears that step's half-written files and runs the step again.
+
 The two programs: Zombies and Multiplayer are bo2zm (the disc's default_mp.xex), with one shader library for both
 modes; Campaign is bo2cp (default.xex), with its own library. Only the chosen modes' files are laid out and only their
 shaders are built (game_files.py has the split).
@@ -159,10 +164,30 @@ sha256 = game_files.sha256
 link_or_copy = game_files.link_or_copy
 
 
-def mirror(src, dst, skip=lambda rel: False):
-    """Every file of the src tree into dst (hard links or copies); files already there are kept. Empty folders are
-    made too: the SDK's third-party folders each need their (empty) .git entry."""
-    count = 0
+def same_content(a, b):
+    """Whether two files hold the same bytes: one file under two names (a hard link), or the same size and the same
+    SHA-256."""
+    try:
+        if os.path.samefile(a, b):
+            return True
+        if os.path.getsize(a) != os.path.getsize(b):
+            return False
+        return sha256(a) == sha256(b)
+    except OSError:
+        return False
+
+
+def mirror(src, dst, skip=lambda rel: False, before=()):
+    """Makes dst hold every file of the src tree and returns (files, added, replaced, removed): the relative paths of
+    the src tree's files and three counts.
+
+    A file dst lacks is added as a hard link or a copy. A file whose content differs from src's (same_content) is
+    replaced by a copy that carries the current time: Ninja rebuilds what is older than its inputs, and the kit's
+    file may be older than the last build. before lists the files an earlier call put into dst; those the src tree
+    no longer has are removed, with the folders that emptied. Every other file of dst stays: the generated code and
+    the build outputs belong to later steps. Empty folders of src are made too: the SDK's third-party folders each
+    need their (empty) .git entry."""
+    files, added, replaced, removed = [], 0, 0, 0
     for dp, dn, fn in os.walk(src):
         rel_dir = os.path.relpath(dp, src)
         dn[:] = [d for d in dn if not skip(os.path.normpath(os.path.join(rel_dir, d)))]
@@ -171,11 +196,58 @@ def mirror(src, dst, skip=lambda rel: False):
             rel = os.path.normpath(os.path.join(rel_dir, n))
             if skip(rel):
                 continue
-            target = os.path.join(dst, rel)
-            if not os.path.exists(target):
-                link_or_copy(os.path.join(dp, n), target)
-                count += 1
-    return count
+            files.append(rel)
+            source, target = os.path.join(dp, n), os.path.join(dst, rel)
+            if not os.path.lexists(target):
+                link_or_copy(source, target)
+                added += 1
+            elif not same_content(source, target):
+                shutil.copyfile(source, target + ".part")  # a new file: its time is now
+                os.replace(target + ".part", target)
+                replaced += 1
+    kept = {os.path.normcase(rel) for rel in files}
+    for rel in before:
+        rel = os.path.normpath(rel)
+        target = os.path.join(dst, rel)
+        if os.path.normcase(rel) in kept or skip(rel) or os.path.isabs(rel) or rel.startswith("..") \
+                or not os.path.isfile(target):
+            continue
+        os.remove(target)
+        removed += 1
+        folder = os.path.dirname(rel)
+        while folder and not os.path.isdir(os.path.join(src, folder)):  # a folder the kit dropped with its files
+            try:
+                os.rmdir(os.path.join(dst, folder))
+            except OSError:
+                break
+            folder = os.path.dirname(folder)
+    return files, added, replaced, removed
+
+
+def process_started(pid):
+    """When the process with this id started, as Windows counts time (a number), or None when there is no such
+    process. The id alone names another program once Windows gives it out again; the id and this time name one
+    process."""
+    if os.name != "nt":
+        return None
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.GetProcessTimes.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_ulonglong)] * 4
+    kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        times = [ctypes.c_ulonglong() for _ in range(4)]
+        code = ctypes.c_ulong()
+        if not kernel32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+            return None
+        if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != 259:  # 259: still running
+            return None
+        return times[0].value
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def memory_gb():
@@ -384,10 +456,17 @@ class Installer:
         self.src = os.path.join(self.work, "src")
         self.data = os.path.join(self.work, "data")
         self.state_path = os.path.join(self.work, "state.json")
+        self.kit_path = os.path.join(self.work, "kit.json")
+        self.running_path = os.path.join(self.work, "running.json")
+        self.signature = None
+        self.copy_without_list = False
         self.state = {}
         if os.path.isfile(self.state_path):
-            with open(self.state_path, encoding="utf-8") as f:
-                self.state = json.load(f)
+            try:
+                with open(self.state_path, encoding="utf-8") as f:
+                    self.state = json.load(f)
+            except ValueError:  # a file cut short: every step runs again
+                self.state = {}
         self.targets = parse_list(args.target, ("switch", "windows"), {"all": ["switch", "windows"]})
         self.modes = parse_list(args.modes, tuple(game_files.MODES), {"all": list(game_files.MODES)})
         self.bash = None
@@ -449,10 +528,51 @@ class Installer:
         return [s for s in all_steps if s.when()]
 
     def save_state(self):
-        tmp = self.state_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.state, f, indent=1)
-        os.replace(tmp, self.state_path)
+        write_json(self.state_path, self.state)
+
+    # --- A run that was stopped --------------------------------------------------------------------------------
+
+    def recover(self, steps):
+        """Looks for running.json, which a run leaves behind only when it was stopped from outside (its process was
+        killed, the PC lost power). While that run's process still lives the work folder is in use, and this run
+        ends. After a stopped run, the step it was in is marked to do with the steps that depend on it, and its
+        half-written files are cleared."""
+        try:
+            with open(self.running_path, encoding="utf-8") as f:
+                left = json.load(f)
+        except OSError:
+            return
+        except ValueError:
+            left = {}
+        pid, started = left.get("pid"), left.get("started")
+        if pid and pid != os.getpid() and started is not None and process_started(pid) == started:
+            fail(f"another build is running in the work folder {self.work} (process {pid}): wait for it to end, or "
+                 "end it first", "busy")
+        step = left.get("step")
+        say(f"  the last run in this work folder was stopped during {'the step ' + step if step else 'its start'}: "
+            "cleaning up after it")
+        done = self.state.setdefault("steps", {})
+        if step:
+            for n in {step} | self.dependents(step, steps):
+                done.pop(n, None)
+        self.clear_scratch()
+        os.remove(self.running_path)
+
+    def clear_scratch(self):
+        """Removes what a stopped step leaves half-written and no step reads again: the records that were being
+        written under a temporary name, and the folders the shader steps fill and empty (gigabytes). Everything else
+        a step makes again from its inputs when it runs: the source copy is compared file by file, the game files by
+        size, Ninja builds again what its log does not show as finished, and a file copied under the name
+        "<file>.part" is copied again."""
+        for stale in (self.state_path + ".tmp", self.kit_path + ".tmp", self.running_path + ".tmp"):
+            if os.path.isfile(stale):
+                os.remove(stale)
+        for program in ("bo2zm", "bo2cp"):
+            for d in ("zones", "unique", "hlsl", "spirv"):
+                shutil.rmtree(os.path.join(self.work, "shaders", program, d), ignore_errors=True)
+
+    def mark_running(self, step):
+        write_json(self.running_path, {"pid": os.getpid(), "started": process_started(os.getpid()), "step": step})
 
     def env(self, **extra):
         e = {k: v for k, v in os.environ.items() if k not in DEV_VARIABLES}
@@ -651,13 +771,46 @@ class Installer:
     def host(self):
         return os.path.join(self.runtime, "host")
 
+    def kit_identity(self):
+        """What names the kit a source copy was made from: the kit's name (kit.json at the kit's root, written by
+        make_kit.py; None in a checkout), the version of the game's project, and the signature of its files."""
+        name = version_text = None
+        try:
+            with open(os.path.join(self.kit, "kit.json"), encoding="utf-8") as f:
+                name = json.load(f).get("name")
+        except (OSError, ValueError, AttributeError):
+            pass
+        try:
+            with open(os.path.join(self.source, "app", "CMakeLists.txt"), encoding="utf-8") as f:
+                m = re.search(r'VERSION\s+"([^"]+)"', f.read())
+            version_text = m.group(1) if m else None
+        except OSError:
+            pass
+        return {"name": name, "version": version_text, "signature": self.tool_signature()}
+
     def step_source(self, run):
         # The tree is copied, so codegen and the builds write into the copy, never into the kit or a checkout.
-        n = mirror(self.source, self.src, skip=lambda rel: rel in SKIP_DIRS or rel in SKIP_FILES
-                   or (rel.startswith(".") and os.sep not in rel))
+        record = {}
+        try:
+            with open(self.kit_path, encoding="utf-8") as f:
+                record = json.load(f)
+        except (OSError, ValueError):
+            pass
+        kit = self.kit_identity()
+        label = lambda k: " ".join(str(k[x]) for x in ("name", "version", "signature") if k.get(x))  # noqa: E731
+        if record.get("kit") and record["kit"] != kit:
+            say(f"  the kit changed: this work folder was made from {label(record['kit'])}")
+        say(f"  kit: {label(kit)}")
+        files, added, replaced, removed = mirror(
+            self.source, self.src, before=record.get("files", ()),
+            skip=lambda rel: rel in SKIP_DIRS or rel in SKIP_FILES or (rel.startswith(".") and os.sep not in rel))
         for name in ("rexglue.exe", "rexruntime.dll"):  # codegen.sh runs the code generator from sdk/out/win-amd64
             link_or_copy(os.path.join(self.host(), name), os.path.join(self.src, "sdk", "out", "win-amd64", name))
-        say(f"  {n} files")
+        write_json(self.kit_path, {"kit": kit, "files": files})
+        say(f"  {len(files)} files: {added} added, {replaced} replaced, {removed} removed")
+        if self.copy_without_list:
+            say("  this work folder has no list of its source copy yet (an older kit made it): files the kit no "
+                "longer has stay this once")
 
     def step_game(self, run):
         installed = game_files.prepare(self.found, self.game, self.modes, self.packages, self.data,
@@ -999,6 +1152,8 @@ class Installer:
     def tool_signature(self):
         """The tool's own scripts (their contents) and host tools (their sizes): a newer tool unpacked over an older one,
         or next to its work folder, copies its scripts again, and the steps after run again with them."""
+        if self.signature:
+            return self.signature
         h = hashlib.sha256()
         for root, by_content in ((self.source, True), (self.host(), False)):
             if not os.path.isdir(root):
@@ -1016,7 +1171,8 @@ class Installer:
                             h.update(hashlib.sha256(f.read()).digest())
                     else:
                         h.update(str(os.path.getsize(path)).encode())
-        return h.hexdigest()[:16]
+        self.signature = h.hexdigest()[:16]
+        return self.signature
 
     def options(self):
         """What each step's result depends on besides its inputs: a step done with other values runs again."""
@@ -1050,33 +1206,42 @@ class Installer:
         steps = self.steps()
         names = [s.name for s in steps]
         done = self.state.setdefault("steps", {})
+        # A source copy that a kit without kit.json finished: there is no list of what that kit put there.
+        self.copy_without_list = "source" in done and not os.path.isfile(self.kit_path)
         if self.args.redo:
             if self.args.redo not in names:
                 fail(f"--redo: no step called {self.args.redo} (steps: {', '.join(names)})")
             for n in {self.args.redo} | self.dependents(self.args.redo, steps):
                 done.pop(n, None)
         self.check()
+        self.recover(steps)
         options = self.options()
         for name, opts in options.items():
             if name in done and done[name].get("options") != opts:
                 done.pop(name)
                 for n in self.dependents(name, steps):
                     done.pop(n, None)
-        self.save_state()
-        total = time.time()
-        for i, s in enumerate(steps, 1):
-            if s.name in done:
-                say(f"[{i}/{len(steps)}] {s.what}: done earlier")
-                continue
-            for n in self.dependents(s.name, steps):
-                done.pop(n, None)
-            say(f"[{i}/{len(steps)}] {s.what}")
-            self.current_step = s.name
-            started = time.time()
-            s.method(Runner(os.path.join(self.work, "logs", s.name + ".log")))
-            done[s.name] = {"seconds": round(time.time() - started, 1), "options": options.get(s.name)}
+        self.mark_running(None)
+        try:
             self.save_state()
-            say(f"    done in {seconds_text(done[s.name]['seconds'])}")
+            total = time.time()
+            for i, s in enumerate(steps, 1):
+                if s.name in done:
+                    say(f"[{i}/{len(steps)}] {s.what}: done earlier")
+                    continue
+                for n in self.dependents(s.name, steps):
+                    done.pop(n, None)
+                say(f"[{i}/{len(steps)}] {s.what}")
+                self.current_step = s.name
+                self.mark_running(s.name)
+                started = time.time()
+                s.method(Runner(os.path.join(self.work, "logs", s.name + ".log")))
+                done[s.name] = {"seconds": round(time.time() - started, 1), "options": options.get(s.name)}
+                self.save_state()
+                say(f"    done in {seconds_text(done[s.name]['seconds'])}")
+        finally:  # a run that ends by itself, finished or failed, leaves no running.json
+            if os.path.isfile(self.running_path):
+                os.remove(self.running_path)
         say()
         say(f"Finished in {seconds_text(time.time() - total)}.")
         self.report()
@@ -1133,6 +1298,15 @@ with Switch and Windows players together. Allow the game through the Windows fir
 
 The folder holds your own game files: keep it for yourself.
 """
+
+
+def write_json(path, data):
+    """data into path as a whole: written beside it and moved into place, so a stopped run never leaves half a
+    file."""
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, path)
 
 
 def version(text):

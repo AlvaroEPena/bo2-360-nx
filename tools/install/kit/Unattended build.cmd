@@ -2,18 +2,32 @@
 rem Builds bo2-360-nx for Windows without questions, for a launcher or a script: it reads no input and never waits
 rem for a key. Give it the folder with your game files:
 rem     "Unattended build.cmd" --game-files "D:\my dumps\Black Ops II"
-rem It fetches the tools that are missing into the tools folder next to this file, builds, and writes
-rem build\recomp.json. Options and exit codes: source\docs\unattended.md.
+rem It fetches the tools that are missing into the tools folder (--tools FOLDER; default: tools next to this file),
+rem builds, and writes build\recomp.json. Options and exit codes: source\docs\unattended.md.
 rem
 rem It runs with a Python 3.11 or later that is installed. Without one it downloads Python's embeddable package from
-rem python.org into tools\, checks its SHA-256 and uses that. The version and checksum below are the "python" entry
-rem of source\tools\install\bootstrap_tools.py: change both places together.
+rem python.org into the tools folder, checks its SHA-256 and uses that. The version and checksum below are the
+rem "python" entry of source\tools\install\bootstrap_tools.py: change both places together.
 setlocal
 set "KIT=%~dp0"
 set "PYVER=3.14.11"
 set "PYSHA=52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964"
-set "PYDIR=%KIT%tools\python-%PYVER%"
-set "PYZIP=%KIT%tools\downloads\python-%PYVER%-embed-amd64.zip"
+rem Python writes no __pycache__ folders: with --tools, --work and --out elsewhere the kit's folder stays as it was.
+set "PYTHONDONTWRITEBYTECODE=1"
+
+rem The tools folder: the value of --tools on the command line (cmd also splits "--tools=FOLDER" in two), made
+rem absolute. %* still holds every argument after the loop.
+set "TOOLS="
+:scan
+if [%1]==[] goto scanned
+if /i "%~1"=="--tools" set "TOOLS=%~2"
+shift
+goto scan
+:scanned
+if not defined TOOLS set "TOOLS=%KIT%tools"
+for %%I in ("%TOOLS%") do set "TOOLS=%%~fI"
+set "PYDIR=%TOOLS%\python-%PYVER%"
+set "PYZIP=%TOOLS%\downloads\python-%PYVER%-embed-amd64.zip"
 
 set "PY="
 python -c "import sys; sys.exit(sys.version_info < (3, 11))" >nul 2>nul <nul && set "PY=python"
@@ -22,7 +36,7 @@ if defined PY goto run
 if exist "%PYDIR%\python.exe" goto portable
 
 echo ^>^> python: downloading Python %PYVER% into "%PYDIR%"
-if not exist "%KIT%tools\downloads" mkdir "%KIT%tools\downloads"
+if not exist "%TOOLS%\downloads" mkdir "%TOOLS%\downloads"
 curl.exe -fsSL --retry 3 -o "%PYZIP%" "https://www.python.org/ftp/python/%PYVER%/python-%PYVER%-embed-amd64.zip" <nul
 if errorlevel 1 goto failed
 certutil -hashfile "%PYZIP%" SHA256 | findstr /i /c:"%PYSHA%" >nul

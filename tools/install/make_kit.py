@@ -7,6 +7,7 @@ The kit is one folder:
   install.py, extract.py,   what the three files above start (they run source/tools/install/kit_build.py,
   unattended.py             extract_game_files.py and unattended_build.py)
   README.txt                what the kit needs and does (tools/install/kit/README.txt)
+  kit.json                  the kit's name, which a build records in its work folder (kit.json there)
   Game Files/               where the player puts the game, Title Update 18 and the DLC
   extras/                   only with --bots-pack: bo2zm_bots.gscpack, copied next to the game when it is there
   LICENSE, THIRD_PARTY_NOTICES.md
@@ -31,6 +32,7 @@ usage: python -I tools/install/make_kit.py --runtime <runtime package> [--source
                  (make_runtime.py --target windows makes such a package)
 """
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -119,6 +121,9 @@ def make_kit(name, runtime, out, folder_only, tree, bots_pack, windows_only=Fals
               "unattended.py"):
         shutil.copy2(os.path.join(TEMPLATE, f), kit)
     text_file(os.path.join(TEMPLATE, "README.txt"), os.path.join(kit, "README.txt"), name=name, rule="=" * len(name))
+    with open(os.path.join(kit, "kit.json"), "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"name": name}, f)
+        f.write("\n")
     text_file(os.path.join(TEMPLATE, "Game Files", "Put your game files here.txt"),
               os.path.join(kit, "Game Files", "Put your game files here.txt"))
     if bots_pack:

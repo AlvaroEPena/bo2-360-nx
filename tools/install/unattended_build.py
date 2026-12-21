@@ -7,7 +7,8 @@ builds with bo2zm_install.py, and writes <out>/recomp.json, which says where the
 them. docs/unattended.md has the whole description.
 
   python unattended.py --game-files <folder> [--game-files <folder> ...] [--out <folder>] [--work <folder>]
-                       [--modes zm,mp,cp] [--tools <folder>] [--skip-bootstrap] [--result <file>] [options]
+                       [--modes zm,mp,cp] [--tools <folder>] [--skip-bootstrap] [--result <file>]
+                       [--cancel-file <file>] [options]
 
   --game-files FOLDER   a folder with the game, Title Update 18 and the DLC, in any layout; repeat it for several
                         folders (default: the kit's Game Files folder)
@@ -20,6 +21,8 @@ them. docs/unattended.md has the whole description.
   --skip-bootstrap      download nothing: use the tools that are installed or already in the tools folder
   --result FILE         also write the result here, for a failed run too
   --progress-file FILE  also write the newest progress here as JSON (percent, stage, step, state)
+  --cancel-file FILE    end the run when this file appears: every tool the run started ends with it, and the exit
+                        code is 50. A file of that name left from an earlier run is removed at the start.
   --accept-msvc-license you accept Microsoft's licence for Visual Studio Build Tools
                         (https://go.microsoft.com/fwlink/?LinkId=2179911): when no Visual Studio with the C++ tools
                         and no Windows SDK is installed, Microsoft's compiler libraries and Windows SDK are fetched
@@ -42,9 +45,18 @@ Exit codes:
   11  the game files are not the ones this port is built from (a checksum differs)
   12  Title Update 18 was not found
   20  a tool is missing (the message names each one)
-  21  a tool could not be downloaded, or its download failed the checksum
+  21  a tool could not be downloaded, its download failed the checksum, or it could not be unpacked
   30  a build step failed (the message names the step and its log)
   40  there is not enough free disk space
+  50  the run was cancelled with --cancel-file
+  51  another build is running in the work folder
+
+The out, work and tools folders are used by their real paths: a junction or symbolic link on the way is resolved
+first, and the lines printed show the resolved path.
+
+Cancelling: end the whole process tree, or create the file named with --cancel-file. The run puts itself and its
+tools in one Windows job, so ending this Python process ends them too. The next run with the same work folder cleans
+up after the stopped step and runs it again.
 
 Each stage prints one line that starts with ">> stage"; the last line starts with ">> result". Everything between is
 the build's own progress, with one line ">> progress <percent> <stage> <step>" each time the percentage of the whole
@@ -54,12 +66,15 @@ This file starts on Python 3.6 and later: with a Python older than 3.11 it fetch
 the tools folder and runs itself again with it.
 """
 import argparse
+import ctypes
 import datetime
 import json
 import os
 import re
 import subprocess
 import sys
+import threading
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -70,12 +85,14 @@ GAME_FILES_MISSING, WRONG_GAME_FILES, TITLE_UPDATE_MISSING = 10, 11, 12
 TOOL_MISSING, TOOL_DOWNLOAD_FAILED = 20, 21
 BUILD_FAILED = 30
 DISK_SPACE = 40
+CANCELLED, WORK_IN_USE = 50, 51
 EXIT_NAMES = {OK: "ok", UNEXPECTED: "unexpected-error", USAGE: "usage", GAME_FILES_MISSING: "game-files-missing",
               WRONG_GAME_FILES: "wrong-game-files", TITLE_UPDATE_MISSING: "title-update-missing",
               TOOL_MISSING: "tool-missing", TOOL_DOWNLOAD_FAILED: "tool-download-failed",
-              BUILD_FAILED: "build-failed", DISK_SPACE: "disk-space"}
+              BUILD_FAILED: "build-failed", DISK_SPACE: "disk-space", CANCELLED: "cancelled",
+              WORK_IN_USE: "work-folder-in-use"}
 KIND_CODES = {"build": BUILD_FAILED, "tools": TOOL_MISSING, "game-files": GAME_FILES_MISSING,
-              "title-update": TITLE_UPDATE_MISSING, "checksum": WRONG_GAME_FILES}
+              "title-update": TITLE_UPDATE_MISSING, "checksum": WRONG_GAME_FILES, "busy": WORK_IN_USE}
 
 MANIFEST_NAME = "recomp.json"
 SCHEMA_VERSION = 1
@@ -91,6 +108,8 @@ STAGES = ("game-files", "tools", "check", "disk-space", "build", "manifest")
 # Starts the game with its sockets on the loopback address (net_lan in sdk/src/system/xsocket.cpp), so Windows
 # Firewall has nothing to ask about. A launcher leaves this argument out to turn System Link and internet play on.
 SOLO_ARG = "--net_lan=false"
+# Set for the run that a Python older than 3.11 starts with the fetched Python: a cancel file is new by then.
+SECOND_PYTHON_VARIABLE = "BO2_UNATTENDED_SECOND_PYTHON"
 
 # Progress: where each stage begins on the scale from 0 to 100, and the seconds each build step took on the PC
 # measured on 2026-12-20 (docs/unattended.md). A step that is not listed counts as one second.
@@ -118,6 +137,7 @@ class Progress:
     def __init__(self, run, stream, path):
         self.run, self.stream, self.path = run, stream, path
         self.pending = ""
+        self.closed = False  # set once the result is reported: the result line is then the last line
         self.shown = None
         self.percent = 0
         self.step, self.part = "-", 0.0
@@ -128,6 +148,8 @@ class Progress:
         return getattr(self.stream, name)
 
     def write(self, text):
+        if self.closed:
+            return len(text)
         count = self.stream.write(text)
         self.pending += text
         while "\n" in self.pending:
@@ -239,9 +261,12 @@ class Run:
     def __init__(self, args):
         self.args = args
         self.kit = os.path.abspath(args.kit)
-        self.out = os.path.abspath(args.out or os.path.join(self.kit, "build"))
-        self.work = os.path.abspath(args.work or os.path.join(self.kit, "work"))
-        self.tools = os.path.abspath(args.tools or os.path.join(self.kit, "tools"))
+        # The real paths: Windows Installer refuses a tools folder that is reached through a junction, and the
+        # build's own records then name one folder whatever link led to it.
+        real = bootstrap_tools.real_path
+        self.out = real(args.out or os.path.join(self.kit, "build"))
+        self.work = real(args.work or os.path.join(self.kit, "work"))
+        self.tools = real(args.tools or os.path.join(self.kit, "tools"))
         self.game_dirs = [os.path.abspath(g) for g in (args.game_files or [os.path.join(self.kit, "Game Files")])]
         self.stage = None
         self.inst = None
@@ -535,6 +560,7 @@ def parser():
     p.add_argument("--skip-bootstrap", action="store_true")
     p.add_argument("--result")
     p.add_argument("--progress-file")
+    p.add_argument("--cancel-file")
     p.add_argument("--accept-msvc-license", action="store_true")
     p.add_argument("--msvc-method", choices=bootstrap_tools.METHODS, default="packages")
     p.add_argument("--portable-only", action="store_true")
@@ -547,6 +573,55 @@ def parser():
     p.add_argument("--low-memory", action="store_true")
     p.add_argument("--redo")
     return p
+
+
+def own_job():
+    """Puts this process into a new Windows job that ends its processes when its last handle closes. Every tool the
+    run starts joins the job, and this process holds the only handle: when it ends, or is killed, Windows ends the
+    tools too, so nothing keeps writing into the work folder. Returns the handle, or None when Windows refuses (the
+    tools then end only with the whole process tree)."""
+    if os.name != "nt":
+        return None
+
+    class Limits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [("user_time", ctypes.c_longlong), ("job_time", ctypes.c_longlong), ("flags", ctypes.c_ulong),
+                    ("min_set", ctypes.c_size_t), ("max_set", ctypes.c_size_t), ("processes", ctypes.c_ulong),
+                    ("affinity", ctypes.c_size_t), ("priority", ctypes.c_ulong), ("scheduling", ctypes.c_ulong),
+                    ("io", ctypes.c_ulonglong * 6), ("process_memory", ctypes.c_size_t),
+                    ("job_memory", ctypes.c_size_t), ("peak_process", ctypes.c_size_t),
+                    ("peak_job", ctypes.c_size_t)]
+    try:
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+        kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        job = kernel32.CreateJobObjectW(None, None)
+        limits = Limits(flags=0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if job and kernel32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)) \
+                and kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()):
+            return job
+    except (OSError, AttributeError):
+        pass
+    return None
+
+
+def watch_cancel_file(path, job, report):
+    """Ends the run when the file appears. report() writes the result; then the job ends, with this process and
+    every tool in it, with exit code CANCELLED. Without a job the process tree is ended with taskkill."""
+    def watch():
+        while not os.path.exists(path):
+            time.sleep(0.5)
+        report()
+        if job:
+            kernel32 = ctypes.WinDLL("kernel32")
+            kernel32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            kernel32.TerminateJobObject(job, CANCELLED)
+        else:
+            subprocess.call(["taskkill", "/F", "/T", "/PID", str(os.getpid())], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os._exit(CANCELLED)
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def close_input():
@@ -574,7 +649,7 @@ def newer_python(run, argv):
     except bootstrap_tools.BootstrapError as e:
         raise Stop(TOOL_DOWNLOAD_FAILED, str(e))
     return subprocess.call([os.path.join(folder, "python.exe"), os.path.abspath(sys.argv[0])] + list(argv),
-                           stdin=subprocess.DEVNULL)
+                           stdin=subprocess.DEVNULL, env=dict(os.environ, **{SECOND_PYTHON_VARIABLE: "1"}))
 
 
 def main(argv=None):
@@ -584,6 +659,44 @@ def main(argv=None):
     run = Run(args)
     code, message, manifest = OK, "", None
     progress = sys.stdout = Progress(run, sys.stdout, args.progress_file)
+    job = own_job()
+    once = threading.Lock()
+
+    def report(code, message, manifest=None):
+        """The result line, the progress file's last state and the result file. Returns the exit code. Only the
+        first call reports: a cancelled run has one result."""
+        once.acquire()
+        progress.finish("ok" if code == OK else "error")
+        if progress.pending:  # the result line starts a line of its own
+            progress.stream.write("\n")
+        progress.closed = True
+        out = progress.stream
+        if code == OK:
+            result = manifest
+            out.write(">> result: ok {}\n".format(os.path.join(run.out, MANIFEST_NAME)))
+        else:
+            result = {"schema_version": SCHEMA_VERSION, "status": "error", "exit_code": code,
+                      "error": EXIT_NAMES[code], "stage": run.stage, "message": message}
+            lines = message.splitlines() or [""]
+            if len(lines) > 1:  # a failed step's message ends with the tail of its log
+                out.write(message + "\n")
+            out.write(">> result: error {} {}: {}\n".format(code, EXIT_NAMES[code], lines[0]))
+        if args.result:
+            try:
+                write_json(os.path.abspath(args.result), result)
+            except OSError as e:
+                out.write("   the result file {} could not be written: {}\n".format(args.result, e))
+                code = code or UNEXPECTED
+        out.flush()
+        return code
+
+    if args.cancel_file:
+        cancel = os.path.abspath(args.cancel_file)
+        if os.path.isfile(cancel) and not os.environ.get(SECOND_PYTHON_VARIABLE):  # left by an earlier run
+            os.remove(cancel)
+        if sys.version_info >= bootstrap_tools.PYTHON_MIN:  # with an older Python the second run watches
+            watch_cancel_file(cancel, job, lambda: report(CANCELLED, "the run was cancelled: the cancel file {} "
+                                                                     "appeared".format(cancel)))
     try:
         if sys.version_info < bootstrap_tools.PYTHON_MIN:
             return newer_python(run, argv)  # that run writes the result
@@ -596,24 +709,7 @@ def main(argv=None):
         import traceback
         traceback.print_exc()
         code, message = UNEXPECTED, "{}: {}".format(type(e).__name__, e)
-    progress.finish("ok" if code == OK else "error")
-    if code == OK:
-        result = manifest
-        say(">> result: ok {}".format(os.path.join(run.out, MANIFEST_NAME)))
-    else:
-        result = {"schema_version": SCHEMA_VERSION, "status": "error", "exit_code": code, "error": EXIT_NAMES[code],
-                  "stage": run.stage, "message": message}
-        lines = message.splitlines() or [""]
-        if len(lines) > 1:  # a failed step's message ends with the tail of its log
-            say(message)
-        say(">> result: error {} {}: {}".format(code, EXIT_NAMES[code], lines[0]))
-    if args.result:
-        try:
-            write_json(os.path.abspath(args.result), result)
-        except OSError as e:
-            say("   the result file {} could not be written: {}".format(args.result, e))
-            code = code or UNEXPECTED
-    return code
+    return report(code, message, manifest)
 
 
 if __name__ == "__main__":
